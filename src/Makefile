@@ -14,7 +14,7 @@ ifeq ($(findstring mingw, $(ccmachine)), mingw)
   ismingw = 1
   CFLAGS += --static -D_WIN32_WINNT=0x0601
   MINGWLIBS=-liphlpapi
-  CFLAGSSQLITE3 += --static
+  CFLAGSSQLITE3 += --static -D_WIN32_WINNT=0x0601
 endif
 
 CFLAGS += -g -O3 -fPIC -I./
