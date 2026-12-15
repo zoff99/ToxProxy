@@ -61712,12 +61712,6 @@ static int pager_playback_one_page(
     void *pData;
     pData = pPg->pData;
     memcpy(pData, (u8*)aData, pPager->pageSize);
-    pPager->xReiniter(pPg);
-    /* It used to be that sqlite3PcacheMakeClean(pPg) was called here.  But
-    ** that call was dangerous and had no detectable benefit since the cache
-    ** is normally cleaned by sqlite3PcacheCleanAll() after rollback and so
-    ** has been removed. */
-    pager_set_pagehash(pPg);
 
     /* If this was page 1, then restore the value of Pager.dbFileVers.
     ** Do this before any decoding. */
@@ -61725,12 +61719,19 @@ static int pager_playback_one_page(
       memcpy(&pPager->dbFileVers, &((u8*)pData)[24],sizeof(pPager->dbFileVers));
     }
 
-    /* Decode the page just read from disk */
 /* BEGIN SQLCIPHER */
 #if SQLITE_HAS_CODEC
+    /* Decrypt the page just read from disk before reinitializing
+    ** so that the reinitialization runs on the plaintext */
     if( jrnlEnc ){ CODEC1(pPager, pData, pPg->pgno, 3, rc=SQLITE_NOMEM_BKPT); }
 #endif
 /* END SQLCIPHER */
+    pPager->xReiniter(pPg);
+    /* It used to be that sqlite3PcacheMakeClean(pPg) was called here.  But
+    ** that call was dangerous and had no detectable benefit since the cache
+    ** is normally cleaned by sqlite3PcacheCleanAll() after rollback and so
+    ** has been removed. */
+    pager_set_pagehash(pPg);
     sqlite3PcacheRelease(pPg);
   }
   return rc;
@@ -110782,6 +110783,8 @@ struct sqlcipher_provider {
 };
 
 /* public interfaces called externally */
+/* while these functions are public, they should not be called directly by applications and
+ * should only be called by sqlite3 itself */
 int sqlcipher_extra_init(const char*);
 void sqlcipher_extra_shutdown(void);
 void sqlcipher_init_memmethods(void);
@@ -110810,7 +110813,8 @@ sqlcipher_provider* sqlcipher_get_provider(void);
 #define SQLCIPHER_MUTEX_RESERVED3         5
 #define SQLCIPHER_MUTEX_MEM               6
 #define SQLCIPHER_MUTEX_SHAREDCACHE       7
-#define SQLCIPHER_MUTEX_COUNT             8
+#define SQLCIPHER_MUTEX_CONTEXT           8
+#define SQLCIPHER_MUTEX_COUNT             9
 
 sqlite3_mutex* sqlcipher_mutex(int);
 
@@ -110861,8 +110865,16 @@ void sqlcipher_log(unsigned int level, unsigned int source, const char *message,
 /* #include "pager.h" */
 /* #include "vdbeInt.h" */
 
-#if !defined(SQLITE_EXTRA_INIT) || !defined(SQLITE_EXTRA_SHUTDOWN)
-#error "SQLCipher must be compiled with -DSQLITE_EXTRA_INIT=sqlcipher_extra_init -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown"
+#if !defined(SQLITE_EXTRA_INIT) && !defined(SQLITE_EXTRA_INIT_MUTEXED)
+#error "SQLCipher must be compiled with at least -DSQLITE_EXTRA_INIT=sqlcipher_extra_init, but -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init is strongly recommended"
+#endif
+
+#if defined(SQLITE_EXTRA_INIT_MUTEXED) && !defined(SQLITE_EXTRA_INIT)
+#error "SQLCipher must be compiled with both -DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init and -DSQLITE_EXTRA_INIT=sqlcipher_extra_init"
+#endif
+
+#if !defined(SQLITE_EXTRA_SHUTDOWN)
+#error "SQLCipher must be compiled with -DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown"
 #endif
 
 #if !defined(SQLITE_THREADSAFE) || !(SQLITE_THREADSAFE == 1 || SQLITE_THREADSAFE == 2)
@@ -110894,7 +110906,7 @@ SQLITE_API void sqlite3pager_reset(Pager *pPager);
 #define CIPHER_STR(s) #s
 
 #ifndef CIPHER_VERSION_NUMBER
-#define CIPHER_VERSION_NUMBER 4.20.0
+#define CIPHER_VERSION_NUMBER 4.21.0
 #endif
 
 #ifndef CIPHER_VERSION_BUILD
@@ -111160,7 +111172,35 @@ static volatile u32 private_heap_overflows = 0; /* number of overlow allocations
 static volatile int sqlcipher_init = 0;
 static volatile int sqlcipher_shutdown = 0;
 static volatile int sqlcipher_cleanup = 0;
+static volatile unsigned int sqlcipher_ref_count = 0;
 static int sqlcipher_init_error = SQLITE_ERROR;
+
+static inline void sqlcipher_ref_count_up() {
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entering SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_enter(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entered SQLCIPHER_MUTEX_CONTEXT", __func__);
+
+  sqlcipher_ref_count++;
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: incremented sqlcipher_ref_count to %u", __func__, sqlcipher_ref_count);
+
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_leave(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+}
+
+static inline void sqlcipher_ref_count_down() {
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entering SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_enter(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entered SQLCIPHER_MUTEX_CONTEXT", __func__);
+
+  assert(sqlcipher_ref_count > 0); /* alert in debug mode in case a future bookkeeping error ever causes the count to unbalance */
+  sqlcipher_ref_count--;
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: decremented sqlcipher_ref_count to %u", __func__, sqlcipher_ref_count);
+
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_leave(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+}
 
 static void sqlcipher_internal_free(void *, sqlite_uint64);
 static void *sqlcipher_internal_malloc(sqlite_uint64);
@@ -111207,15 +111247,36 @@ sqlite3_mutex* sqlcipher_mutex(int mutex) {
   return sqlcipher_static_mutex[mutex];
 }
 
-static void sqlcipher_atexit(void) {
-  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown()", __func__);
+static void sqlcipher_extra_shutdown_checked(void) {
+  int count = 0;
+
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entering SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_enter(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: entered SQLCIPHER_MUTEX_CONTEXT", __func__);
+
+  count = sqlcipher_ref_count;
+
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+  sqlite3_mutex_leave(sqlcipher_mutex(SQLCIPHER_MUTEX_CONTEXT));
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_CONTEXT", __func__);
+
+  if(count > 0) {
+    sqlcipher_log(SQLCIPHER_LOG_INFO, SQLCIPHER_LOG_CORE, "%s: sqlcipher has %u unfinalized contexts, skipping shutdown", __func__, count);
+    return;
+  }
+
   sqlcipher_extra_shutdown();
+}
+
+static void sqlcipher_atexit(void) {
+  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown_checked()", __func__);
+  sqlcipher_extra_shutdown_checked();
 }
 
 #if !defined(__wasm__)
 static void sqlcipher_fini(void) {
-  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown()", __func__);
-  sqlcipher_extra_shutdown();
+  sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown_checked()", __func__);
+  sqlcipher_extra_shutdown_checked();
 }
 #endif
 
@@ -111224,8 +111285,8 @@ static void sqlcipher_fini(void) {
   BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
     switch (fdwReason) {
       case DLL_PROCESS_DETACH:
-        sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown()", __func__);
-        sqlcipher_extra_shutdown();
+        sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipher_extra_shutdown_checked()", __func__);
+        sqlcipher_extra_shutdown_checked();
         break;
       default:
         break;
@@ -111273,23 +111334,44 @@ static int sqlcipher_export_init(sqlite3* db, char** errmsg, const struct sqlite
 #endif
 
 
-/* The extra_init function is called by sqlite3_init automaticay by virtue of
- * being defined with SQLITE_EXTRA_INIT. This function sets up
- * static mutexes used internally by SQLCipher and initializes
- * the internal private heap */
+/* The extra_init function is called by sqlite3_init automatically by
+ * defining SQLITE_EXTRA_INIT_MUTEXED and/or SQLITE_EXTRA_INIT. This function initializes
+ * logging, static mutexes, private heap, and the default cryptographic provider
+ * used internally by SQLCipher.
+ *
+ * When compiled with SQLITE_EXTRA_INIT_MUTEXED defined, SQLITE_EXTRA_INIT must
+ * also be defined. In this case, the function will be called twice. The first pass
+ * through will be via SQLITE_EXTRA_INIT_MUTEXED which will occur while
+ * main.c:sqlite3_initialize()'s isInit == 0, and guarded by the
+ * initializer's mutex, so no connection can reach the codec before
+ * initialization completes. The second pass through will be from the later SQLITE_EXTRA_INIT
+ * and will only set up the extension functions. */
 int sqlcipher_extra_init(const char* arg) {
   int rc = SQLITE_OK, i=0;
   void* provider_ctx = NULL;
   int mutex_held = 0;
   sqlcipher_provider *provider = NULL;
 
+
+#ifndef SQLITE_EXTRA_INIT_MUTEXED
+  /* if _MUTEXED option is not defined (i.e. only SQLITE_EXTRA_INIT)
+   * then enter the master mutex internally, otherwise skip because
+   * the first call runs under the process init mutex in
+   * sqlite3_initialize(). */
   sqlite3_mutex_enter(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
   mutex_held = 1;
+#endif
 
   if(sqlcipher_init) {
-    /* if this init routine already completed successfully return immediately */
-    sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
-    return SQLITE_OK;
+    /* for a second call of this function, the init routine already completed
+     * initialization, but the first run through didn't call extension
+     * registration, so do that. note that the second call does not require locking.
+     * this is not reachable unless SQLITE_EXTRA_INIT_MUTEXED is defined */
+    if(mutex_held) {
+      sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
+      mutex_held = 0;
+    }
+    goto autoext;
   }
 
   /* only register cleanup handlers once per process */
@@ -111413,15 +111495,40 @@ int sqlcipher_extra_init(const char* arg) {
   sqlcipher_shutdown = 0;
 
   /* leave the master mutex so we can proceed with auto extension registration */
-  sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
+  if(mutex_held) {
+    sqlite3_mutex_leave(sqlite3_mutex_alloc(SQLITE_MUTEX_STATIC_MASTER));
+    mutex_held = 0;
+  }
 
-  /* finally, extension registration occurs outside of the mutex because it is
-   * uses SQLITE_MUTEX_STATIC_MASTER itself */
+#ifdef SQLITE_EXTRA_INIT_MUTEXED
+  /* if compiled with SQLITE_EXTRA_INIT_MUTEXED then skip sqlite3_auto_extension
+   * registration on the first invocation. that code will be hit the second time around
+   * when the SQLITE_EXTRA_INIT call happens. */
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: initialization complete, deferring extension function registration", __func__);
+  goto exitok;
+#endif
+
+autoext:
+  /* extension registration must occur outside of the mutex because sqlite3_auto_extension
+   * locks internally. this will either occur:
+   * 1. immediately after the mutex is released when SQLITE_EXTRA_INIT_MUTEXED is NOT defined, or
+   * 2. on the second call to this function when SQLITE_EXTRA_INIT_MUTEXED is defined
+   *    due to the additional invocation by SQLITE_EXTRA_INIT
+   * sqlite3_auto_extension is a harmless noop if called multiple times. note that this branch
+   * must never allow entry to the error label below or it will corrupt the library state */
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: registering extension function(s)", __func__);
   sqlite3_auto_extension((void (*)(void))sqlcipher_export_init);
+
+#ifdef SQLITE_EXTRA_INIT_MUTEXED
+exitok:
+#endif
 
   return SQLITE_OK;
 
 error:
+  /* error label may only be used if an error occurs during the first init call
+   * because it is not safe to tear down these internal structures once sqlcipher_init is set. */
+
   if(provider) sqlcipher_free(provider, sizeof(sqlcipher_provider));
 
   /* if an error occurs during initialization, tear down everything that was setup */
@@ -111462,8 +111569,15 @@ void sqlcipher_extra_shutdown(void) {
 
   /* if sqlcipher hasn't been initialized or the shutdown already completed exit early */
   if(!sqlcipher_init || sqlcipher_shutdown) {
-    goto cleanup;
+    sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: sqlcipher not initialized or already shutdown, skipping shutdown", __func__);
+    return;
   }
+
+  /* immediately set status to prevent ongoing use and concurrent shutdowns */
+  sqlcipher_init = 0;
+  sqlcipher_init_error = SQLITE_ERROR;
+  sqlcipher_shutdown = 1;
+  sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_CORE, "%s: shutting down sqlcipher", __func__);
 
   if(sqlcipher_shield_mask) {
     sqlcipher_internal_free(sqlcipher_shield_mask, sqlcipher_shield_mask_sz);
@@ -111526,11 +111640,6 @@ void sqlcipher_extra_shutdown(void) {
       sqlcipher_static_mutex[i] = NULL;
     }
   }
-
-cleanup:
-  sqlcipher_init = 0;
-  sqlcipher_init_error = SQLITE_ERROR;
-  sqlcipher_shutdown = 1;
 }
 
 static void sqlcipher_shield(unsigned char *in, int sz) {
@@ -111835,7 +111944,7 @@ void *sqlcipher_malloc(sqlite3_uint64 size) {
     }
     private_heap_alloc += alloc_sz;
     private_heap_allocs++;
-    sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MEMORY, "%s allocated %llu bytes (%zu used) on private heap at %p", __func__, size, alloc_sz, alloc);
+    sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MEMORY, "%s allocated %llu bytes (%lu used) on private heap at %p", __func__, size, (unsigned long) alloc_sz, alloc);
   }
 
   sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving SQLCIPHER_MUTEX_MEM", __func__);
@@ -112282,7 +112391,7 @@ static void sqlcipher_codec_ctx_set_error(codec_ctx *ctx, int error) {
   ctx->error = error;
 }
 
-static int sqlcipher_codec_ctx_init_kdf_salt(codec_ctx *ctx) {
+static int sqlcipher_codec_ctx_init_kdf_salt(codec_ctx *ctx, int read_header) {
   sqlite3_file *fd = sqlite3PagerFile(sqlite3BtreePager(ctx->pBt));
 
   if(SQLCIPHER_FLAG_GET(ctx->flags, CIPHER_FLAG_HAS_KDF_SALT)) {
@@ -112291,7 +112400,7 @@ static int sqlcipher_codec_ctx_init_kdf_salt(codec_ctx *ctx) {
 
   /* read salt from header, if present, otherwise generate a new random salt */
   sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "sqlcipher_codec_ctx_init_kdf_salt: obtaining salt");
-  if(fd == NULL || fd->pMethods == 0 || sqlite3OsRead(fd, ctx->kdf_salt, ctx->kdf_salt_sz, 0) != SQLITE_OK) {
+  if(!read_header || fd == NULL || fd->pMethods == 0 || sqlite3OsRead(fd, ctx->kdf_salt, ctx->kdf_salt_sz, 0) != SQLITE_OK) {
     sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "sqlcipher_codec_ctx_init_kdf_salt: unable to read salt from file header, generating random");
     if(ctx->provider->random(ctx->provider_ctx, ctx->kdf_salt, ctx->kdf_salt_sz) != SQLITE_OK) {
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "sqlcipher_codec_ctx_init_kdf_salt: error retrieving random bytes from provider");
@@ -112317,7 +112426,7 @@ static int sqlcipher_codec_ctx_set_kdf_salt(codec_ctx *ctx, unsigned char *salt,
 static int sqlcipher_codec_ctx_get_kdf_salt(codec_ctx *ctx, void** salt) {
   int rc = SQLITE_OK;
   if(!SQLCIPHER_FLAG_GET(ctx->flags, CIPHER_FLAG_HAS_KDF_SALT)) {
-    if((rc = sqlcipher_codec_ctx_init_kdf_salt(ctx)) != SQLITE_OK) {
+    if((rc = sqlcipher_codec_ctx_init_kdf_salt(ctx, 1)) != SQLITE_OK) {
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "sqlcipher_codec_ctx_get_kdf_salt: error %d from sqlcipher_codec_ctx_init_kdf_salt", rc);
     }
   }
@@ -112665,7 +112774,7 @@ static int sqlcipher_cipher_ctx_key_derive(codec_ctx *ctx, cipher_ctx *c_ctx) {
 
   /* if necessary, initialize the salt from the header or random source */
   if(!SQLCIPHER_FLAG_GET(ctx->flags, CIPHER_FLAG_HAS_KDF_SALT)) {
-    if((rc = sqlcipher_codec_ctx_init_kdf_salt(ctx)) != SQLITE_OK) {
+    if((rc = sqlcipher_codec_ctx_init_kdf_salt(ctx, 1)) != SQLITE_OK) {
       sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error %d from sqlcipher_codec_ctx_init_kdf_salt", __func__, rc);
       goto error;
     }
@@ -113016,6 +113125,13 @@ static int sqlcipher_codec_ctx_migrate(codec_ctx *ctx) {
 /* everything above exits through cleanup, nothing here has touched the database */
 migrate:
 
+  /* the btree also sees URI mode=ro and immutable=1, which openFlags miss */
+  if(sqlite3BtreeIsReadonly(db->aDb[0].pBt)) {
+    sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: cannot migrate a read-only database", __func__);
+    rc = SQLITE_READONLY;
+    goto cleanup;
+  }
+
   if(!(temp = sqlite3_mprintf("%s-migrated", db_filename))) {
     sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: failed to format temp filename", __func__);
     rc = SQLITE_NOMEM;
@@ -113171,7 +113287,7 @@ migrate:
     goto handle_error;
   }
 
-  rc = sqlite3OsOpen(db->pVfs, db_filename, destfile, SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_MAIN_DB, &oflags);
+  rc = sqlite3OsOpen(db->pVfs, db_filename, destfile, SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_MAIN_DB|SQLITE_OPEN_URI, &oflags);
   if(rc != SQLITE_OK) {
     sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "sqlcipher_codec_ctx_migrate: failed to reopen main database %s: %d", db_filename, rc);
     goto handle_error;
@@ -114309,6 +114425,24 @@ static void* sqlite3Codec(void *iCtx, void *data, Pgno pgno, int mode) {
 
   sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "sqlite3Codec: pgno=%d, mode=%d, ctx->page_sz=%d", pgno, mode, ctx->page_sz);
 
+  /* if SQLCipher is using a plaintext header and it reads a database that has a different page size
+   * that that currently configured for this context, it is possible for SQLite's Btree page size to
+   * be reconfigured underneath SQLCipher, causing a buffer size mismatch. Guard against this by checking that
+   * the page size agrees between the two. we'll limit this check to operations on page one, since any change to page
+   * size will reset the pager, which forces a page 1 read. */
+  if(pgno == 1 && ctx->plaintext_header_sz > 0) {
+    int bt_page_sz = sqlite3BtreeGetPageSize(ctx->pBt);
+    if(bt_page_sz != ctx->page_sz) {
+      sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: error page size mismatch btree = %d, ctx = %d", __func__, bt_page_sz, ctx->page_sz);
+      sqlcipher_codec_ctx_set_error(ctx, SQLITE_IOERR);
+      if(mode == CODEC_READ_OP) {
+        sqlcipher_memset(pData, 0, bt_page_sz);
+        out = pData;
+      }
+      goto cleanup;
+    }
+  }
+
   if(ctx->error != SQLITE_OK) {
     sqlcipher_log(SQLCIPHER_LOG_ERROR, SQLCIPHER_LOG_CORE, "%s: identified deferred error condition: %d mode=%d", __func__, ctx->error, mode);
     sqlcipher_codec_ctx_set_error(ctx, ctx->error);
@@ -114318,6 +114452,12 @@ static void* sqlite3Codec(void *iCtx, void *data, Pgno pgno, int mode) {
       sqlcipher_memset(pData, 0, ctx->page_sz);
       out = pData;
     }
+    goto cleanup;
+  }
+
+  /* encrypting before the salt is known means no page was read, so the file has no header yet */
+  if((mode == CODEC_WRITE_OP || mode == CODEC_JOURNAL_OP) && (rc = sqlcipher_codec_ctx_init_kdf_salt(ctx, 0)) != SQLITE_OK) {
+    sqlcipher_codec_ctx_set_error(ctx, rc);
     goto cleanup;
   }
 
@@ -114444,6 +114584,7 @@ static void sqlite3FreeCodecArg(void *pCodecArg) {
   }
 
   sqlcipher_codec_ctx_free(&ctx); /* wipe and free allocated memory for the context */
+  sqlcipher_ref_count_down();
 
   if(mutex) {
     sqlcipher_log(SQLCIPHER_LOG_TRACE, SQLCIPHER_LOG_MUTEX, "%s: leaving mutex %p", __func__, mutex);
@@ -114521,6 +114662,7 @@ int sqlcipherCodecAttach(sqlite3* db, int nDb, const void *zKey, int nKey) {
       sqlcipher_log(SQLCIPHER_LOG_INFO, SQLCIPHER_LOG_CORE, "%s: resetting existing codec on pager", __func__);
       sqlcipher_codec_ctx_free(&ctx);
       sqlcipherPagerSetCodec(pPager, NULL, NULL, NULL, NULL);
+      sqlcipher_ref_count_down();
       ctx = NULL;
     }
   }
@@ -114548,6 +114690,7 @@ int sqlcipherCodecAttach(sqlite3* db, int nDb, const void *zKey, int nKey) {
   }
 
   sqlcipher_log(SQLCIPHER_LOG_DEBUG, SQLCIPHER_LOG_CORE, "%s: calling sqlcipherPagerSetCodec()", __func__);
+  sqlcipher_ref_count_up();
   sqlcipherPagerSetCodec(pPager, sqlite3Codec, NULL, sqlite3FreeCodecArg, (void *) ctx);
 
   codec_set_btree_to_codec_pagesize(db, pDb, ctx);
@@ -115934,20 +116077,20 @@ static const char* sqlcipher_cc_get_provider_version(void *ctx) {
   /* macOS uses com.apple.security with a lowercase s */
   CFBundleRef bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.security"));
   CFTypeRef bundle_ver;
-  const char *ver;
+  static char ver[128]; /* versions are short and have the format like 61438.82.1 */
 
   /* if the bundle wasn't identified, try secrurity with a capial S (works for iOS) */
   if(!bundle) {
     bundle = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.Security"));
   }
 
-  /* If the bundle was resolved, retrieve the bundle version key then attempt to convert it to a C string.
-   * Note that it is possible for CFStringGetCString to return NULL (this is warned against extensively in the
-   * header), so  only return a value if the conversion was successful. */
+  /* If the bundle was resolved, retrieve the bundle version key then convert it to a C string
+   * using CFStringGetCString which should always succeed as long as the target buffer is
+   * large enough */
   if(
     bundle
     && (bundle_ver = CFBundleGetValueForInfoDictionaryKey(bundle, kCFBundleVersionKey))
-    && (ver = CFStringGetCStringPtr(bundle_ver, kCFStringEncodingUTF8))
+    && CFStringGetCString((CFStringRef)bundle_ver, ver, sizeof(ver), kCFStringEncodingUTF8)
   ) {
    return ver;
   }
