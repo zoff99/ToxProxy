@@ -2143,7 +2143,7 @@ typedef struct Shared_Key_Cache Shared_Key_Cache;
  * @param time Time object for retrieving current time.
  * @param self_secret_key Our own secret key of length CRYPTO_SECRET_KEY_SIZE,
  * it must not change during the lifetime of the cache.
- * @param timeout Number of milliseconds, after which a key should be evicted.
+ * @param timeout Number of seconds, after which a key should be evicted.
  * @param keys_per_slot There are 256 slots, this controls how many keys are stored per slot and the size of the cache.
  * @return nullptr on error.
  */
@@ -14277,7 +14277,8 @@ bool gcc_handle_ack(const Logger *log, GC_Connection *gconn, uint64_t message_id
 
 /** @brief Sets the send_message_id and send_array_start for `gconn` to `id`.
  *
- * This should only be used to initialize a new lossless connection.
+ * This should only be used to initialize a new lossless connection or session.
+ * Messages still in the send array belong to the old one, so they are dropped.
  */
 non_null()
 void gcc_set_send_message_id(GC_Connection *gconn, uint64_t id);
@@ -21474,6 +21475,10 @@ void kill_dht(DHT *dht)
     networking_registerhandler(dht->net, NET_PACKET_CRYPTO, nullptr, nullptr);
     networking_registerhandler(dht->net, NET_PACKET_LAN_DISCOVERY, nullptr, nullptr);
     cryptopacket_registerhandler(dht, CRYPTO_PACKET_NAT_PING, nullptr, nullptr);
+
+#ifdef CHECK_ANNOUNCE_NODE
+    networking_registerhandler(dht->net, NET_PACKET_DATA_SEARCH_RESPONSE, nullptr, nullptr);
+#endif /* CHECK_ANNOUNCE_NODE */
 
     shared_key_cache_free(dht->shared_keys_recv);
     shared_key_cache_free(dht->shared_keys_sent);
@@ -37077,6 +37082,15 @@ uint16_t gcc_get_array_index(uint64_t message_id)
 
 void gcc_set_send_message_id(GC_Connection *gconn, uint64_t id)
 {
+    /* A new connection or session starts the message ids over. Messages
+     * still in the send array belong to the old session: drop them, or
+     * their old entries would block the reused ids and sending would stall.
+     */
+    for (uint16_t i = 0; i < GCC_BUFFER_SIZE; ++i)
+    {
+        clear_array_entry(&gconn->send_array[i]);
+    }
+
     gconn->send_message_id = id;
     gconn->send_array_start = id % GCC_BUFFER_SIZE;
 }
@@ -44325,12 +44339,13 @@ Messenger *new_messenger(Mono_Time *mono_time, const Random *rng, const Network 
             m->onion == nullptr || m->onion_a == nullptr || m->onion_c == nullptr || m->fr_c == nullptr) {
         kill_onion(m->onion);
         kill_onion_announce(m->onion_a);
+        /* Friend connections use the onion client, so they must be killed first. */
+        kill_friend_connections(m->fr_c);
         kill_onion_client(m->onion_c);
 #ifndef VANILLA_NACL
         kill_gca(m->group_announce);
 #endif /* VANILLA_NACL */
         netprof_kill(m->tcp_np);
-        kill_friend_connections(m->fr_c);
         kill_announcements(m->announce);
         kill_forwarding(m->forwarding);
         kill_net_crypto(m->net_crypto);
@@ -44350,9 +44365,10 @@ Messenger *new_messenger(Mono_Time *mono_time, const Random *rng, const Network 
     if (m->group_handler == nullptr) {
         kill_onion(m->onion);
         kill_onion_announce(m->onion_a);
+        /* Friend connections use the onion client, so they must be killed first. */
+        kill_friend_connections(m->fr_c);
         kill_onion_client(m->onion_c);
         kill_gca(m->group_announce);
-        kill_friend_connections(m->fr_c);
         kill_announcements(m->announce);
         kill_forwarding(m->forwarding);
         kill_net_crypto(m->net_crypto);
@@ -55326,6 +55342,7 @@ Shared_Key_Cache *shared_key_cache_new(const Mono_Time *time, const uint8_t *sel
     }
 
     res->self_secret_key = self_secret_key;
+    res->timeout = timeout;
     res->time = time;
     res->keys_per_slot = keys_per_slot;
     // We take one byte from the public key for each bucket and store keys_per_slot elements there
@@ -55386,8 +55403,7 @@ const uint8_t *shared_key_cache_lookup(Shared_Key_Cache *cache, const uint8_t pu
             continue;
         }
 
-        const bool timed_out = (bucket_start[i].time_last_requested + cache->timeout) < cur_time;
-        if (timed_out) {
+        if (mono_time_is_timeout(cache->time, bucket_start[i].time_last_requested, cache->timeout)) {
             shared_key_set_empty(&bucket_start[i]);
         }
     }
