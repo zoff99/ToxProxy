@@ -34,8 +34,8 @@ __@@@RT_FUNCS_SET20@@@__
     csorma_s *sql_where;
     csorma_s *sql_orderby;
     csorma_s *sql_limit;
-    OrmaBindvars *bind_where_vars;
     OrmaBindvars *bind_set_vars;
+    OrmaBindvars *bind_where_vars;
     // --------- meta data ------------------------------
 };
 #define orma_new___@@@TABLE@@@__(db) __new___@@@TABLElc@@@__(db)

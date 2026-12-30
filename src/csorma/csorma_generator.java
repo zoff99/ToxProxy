@@ -574,7 +574,12 @@ public class csorma_generator {
         else if (ctype == COLTYPE.STRING)
         {
             tbl_col_setters  += "            " + "tx->" + lc(column_name) + " = __rs_get" + ctype.csqlitetype +
-                "(res, \"" + lc(column_name) + "\");";
+                "(res, \"" + lc(column_name) + "\");" + "\n";
+            // HINT: a string is only NULL here when out of memory
+            tbl_col_setters  += "            " + "if (tx->" + lc(column_name) + " == NULL)" + "\n";
+            tbl_col_setters  += "            " + "{" + "\n";
+            tbl_col_setters  += "            " + "    row_ok = false;" + "\n";
+            tbl_col_setters  += "            " + "}";
         }
 
         tbl_col_setters  += "" + "\n";

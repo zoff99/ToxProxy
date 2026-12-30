@@ -1,0 +1,28 @@
+name: Fil-C unit test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+
+  test_linux_filc_unittests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: build docker image with the Fil-C compiler
+        run: |
+          cd cfil_unit_test/
+          ./run_docker_filc.sh build
+
+      - name: run unit tests with Fil-C
+        run: |
+          cd cfil_unit_test/
+          ./run_docker_filc.sh
+
+      - name: show the end of all log files
+        if: failure()
+        run: |
+          cd cfil_unit_test/
+          tail -n 200 artefacts/*.log artefacts/*.txt || true

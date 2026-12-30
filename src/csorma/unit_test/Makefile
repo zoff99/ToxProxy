@@ -29,6 +29,8 @@
 #   make test_path         - str_buf_concat path building tests
 #   make test_str_con_null - csorma_str_con NULL b1 tests
 #   make test_unicode      - unicode & special character tests
+#   make test_rare_paths   - code paths that are used rarely
+#   make test_memory       - memory safety & out of memory tests
 #   make asan_all          - all tests with AddressSanitizer
 #   make tsan_all          - all tests with ThreadSanitizer
 #   make ubsan_all         - all tests with UBSanitizer
@@ -77,13 +79,15 @@ ALL_BINS := $(BIN_DIR)/test_str_utils \
             $(BIN_DIR)/test_type_coercion \
             $(BIN_DIR)/test_path_build \
             $(BIN_DIR)/test_str_con_null \
-            $(BIN_DIR)/test_unicode
+            $(BIN_DIR)/test_unicode \
+            $(BIN_DIR)/test_memory_safety \
+            $(BIN_DIR)/test_rare_paths
 
 # Phony targets: these are always considered out-of-date
 .PHONY: all test_all test_str test_bind test_db test_schema test_resultset \
         test_thread test_clauses test_column test_logger test_busy test_leaks \
         test_bind_stmt test_error test_lifetime test_coercion test_path \
-        test_str_con_null test_unicode \
+        test_str_con_null test_unicode test_memory test_rare_paths \
         asan_all tsan_all ubsan_all clean objs build_all
 
 # Default target
@@ -278,6 +282,23 @@ $(BIN_DIR)/test_unicode: test_unicode.c objs | $(BIN_DIR)
 		-o $@ -lm -pthread
 	@echo "  -> $@"
 
+# --- Rare paths tests ---
+$(BIN_DIR)/test_rare_paths: test_rare_paths.c objs | $(BIN_DIR)
+	@echo "=== Building test_rare_paths ==="
+	$(CC) $(CFLAGS) $(CFLAGS_EXTRA) $< \
+		$(BUILD_DIR)/csorma.o $(BUILD_DIR)/logger.o $(BUILD_DIR)/sqlite3.o \
+		-o $@ -lm -pthread
+	@echo "  -> $@"
+
+# --- Memory safety tests ---
+# HINT: this test includes csorma.c, so csorma.o must not be linked
+$(BIN_DIR)/test_memory_safety: test_memory_safety.c $(CSORMA_C) objs | $(BIN_DIR)
+	@echo "=== Building test_memory_safety ==="
+	$(CC) $(CFLAGS) $(CFLAGS_EXTRA) $< \
+		$(BUILD_DIR)/logger.o $(BUILD_DIR)/sqlite3.o \
+		-o $@ -lm -pthread
+	@echo "  -> $@"
+
 # ============================================================
 #  Build ALL binaries
 #
@@ -288,7 +309,7 @@ $(BIN_DIR)/test_unicode: test_unicode.c objs | $(BIN_DIR)
 # ============================================================
 build_all: $(ALL_BINS)
 	@echo ""
-	@echo "=== All 18 test binaries built successfully ==="
+	@echo "=== All 20 test binaries built successfully ==="
 
 # ============================================================
 #  Run targets
@@ -423,6 +444,20 @@ test_unicode: $(BIN_DIR)/test_unicode
 	@echo "============================================================"
 	./$(BIN_DIR)/test_unicode
 
+test_memory: $(BIN_DIR)/test_memory_safety
+	@echo ""
+	@echo "============================================================"
+	@echo "  Running: Memory Safety Tests"
+	@echo "============================================================"
+	./$(BIN_DIR)/test_memory_safety
+
+test_rare_paths: $(BIN_DIR)/test_rare_paths
+	@echo ""
+	@echo "============================================================"
+	@echo "  Running: Rare Paths Tests"
+	@echo "============================================================"
+	./$(BIN_DIR)/test_rare_paths
+
 # ============================================================
 #  Run ALL tests
 #
@@ -468,7 +503,9 @@ test_all: build_all
 		$(BIN_DIR)/test_type_coercion \
 		$(BIN_DIR)/test_path_build \
 		$(BIN_DIR)/test_str_con_null \
-		$(BIN_DIR)/test_unicode; \
+		$(BIN_DIR)/test_unicode \
+		$(BIN_DIR)/test_memory_safety \
+		$(BIN_DIR)/test_rare_paths; \
 	do \
 		./$$BIN > $$OUTFILE 2>&1; \
 		RC=$$?; \
@@ -503,7 +540,10 @@ test_all: build_all
 	fi; \
 	echo "============================================================"; \
 	echo ""; \
-	exit $$TOTAL_FAILED
+	if [ $$SUITES_FAILED -ne 0 ]; then \
+		echo "    >>> $$SUITES_FAILED SUITE(S) FAILED OR CRASHED <<<"; \
+		exit 1; \
+	fi
 
 # ============================================================
 #  Sanitized builds

@@ -81,6 +81,7 @@ typedef struct csorma_s {
     uint8_t* cur;
     uint32_t l;
     uint8_t n;
+    uint8_t failed; // 1 if some text could not be added (e.g. out of memory). never run it as SQL then
     uint8_t* s;
 } csorma_s;
 
@@ -108,6 +109,7 @@ csorma_s *csorma_str_con_space(csorma_s *out);
 csorma_s *csorma_str_int32t(csorma_s *out, const int32_t append_i);
 csorma_s *csorma_str_con(csorma_s *out, const char *b1, const uint32_t b1_len);
 void csorma_str_free(csorma_s *s);
+bool csorma_str_is_ok(const csorma_s *s);
 
 int64_t __rs_getLong(sqlite3_stmt *res, const char *column_name);
 csorma_s* __rs_getString(sqlite3_stmt *res, const char *column_name);

@@ -10,6 +10,11 @@ int main()
     const char *db_filename = "stub.db";
     const uint32_t ORMA_TARGET_DB_SCHEMA = 1; // must start at "1". increase on every schema update.
     o = OrmaDatabase_init((uint8_t*)db_dir, strlen(db_dir), (uint8_t*)db_filename, strlen(db_filename));
+    if (o == NULL)
+    {
+        printf("STUB: could not open the database\n");
+        return 1;
+    }
 
 #ifdef ENCRYPT_CSORMA
     // HINT: if `ENCRYPT_CSORMA` is defined then csorma was compiled with `sqlcipher`
