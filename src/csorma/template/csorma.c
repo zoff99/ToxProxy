@@ -27,9 +27,12 @@ extern "C" {
 # define UNUSED(x) x
 #endif
 
-pthread_mutex_t __sorma_global_last_inserted_rowid___mutex;
+// HINT: shared by all open databases, so it is initialized only once here
+pthread_mutex_t __sorma_global_last_inserted_rowid___mutex = PTHREAD_MUTEX_INITIALIZER;
 const char* BINDVAR_TYPE_NAME[] = { "Int", "Long", "String", "Boolean" };
 static OrmaDatabase_schema_upgrade_callback *OrmaDatabase_self_schema_upgrade_callback = NULL;
+// HINT: lock this to read or write OrmaDatabase_self_schema_upgrade_callback
+static pthread_mutex_t schema_upgrade_callback_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 csorma_s *csorma_str2_build(const char *b1)
 {
@@ -37,11 +40,23 @@ csorma_s *csorma_str2_build(const char *b1)
     {
         return NULL;
     }
-    const uint32_t b1_len = strlen(b1);
+    const size_t full_len = strlen(b1);
+    // HINT: the length is stored in 32 bits, and we need 1 more byte for the NULL terminator
+    if (full_len >= UINT32_MAX)
+    {
+        CSORMA_LOGGER_ERROR("string is too long");
+        return NULL;
+    }
+    const uint32_t b1_len = (uint32_t)full_len;
     csorma_s *out = calloc(1, sizeof(csorma_s));
-    out->s = calloc(1, b1_len + 1);
     if (out == NULL)
     {
+        return NULL;
+    }
+    out->s = calloc(1, b1_len + 1);
+    if (out->s == NULL)
+    {
+        free(out);
         return NULL;
     }
 
@@ -64,10 +79,22 @@ csorma_s *csorma_str_build(const char *b1, const uint32_t b1_len)
         return NULL;
     }
 
+    // HINT: b1_len + 1 would wrap around to 0
+    if (b1_len == UINT32_MAX)
+    {
+        CSORMA_LOGGER_ERROR("string is too long");
+        return NULL;
+    }
+
     csorma_s *out = calloc(1, sizeof(csorma_s));
-    out->s = calloc(1, b1_len + 1);
     if (out == NULL)
     {
+        return NULL;
+    }
+    out->s = calloc(1, b1_len + 1);
+    if (out->s == NULL)
+    {
+        free(out);
         return NULL;
     }
     CSORMA_LOGGER_DEBUG("002:%d %p", b1_len, b1);
@@ -91,6 +118,16 @@ csorma_s *csorma_str_con2(csorma_s *out, csorma_s *append)
     if (out == NULL)
     {
         out = calloc(1, sizeof(csorma_s));
+        if (out == NULL)
+        {
+            return NULL;
+        }
+    }
+
+    // HINT: when a part is incomplete, then the whole string is incomplete
+    if (append->failed != 0)
+    {
+        out->failed = 1;
     }
 
     return csorma_str_con(out, (const char *)append->s, append->l);
@@ -121,6 +158,10 @@ csorma_s *csorma_str_con(csorma_s *out, const char *b1, const uint32_t b1_len)
     if (out == NULL)
     {
         out = calloc(1, sizeof(csorma_s));
+        if (out == NULL)
+        {
+            return NULL;
+        }
     }
 
     // FIX: guard against NULL b1.
@@ -132,20 +173,33 @@ csorma_s *csorma_str_con(csorma_s *out, const char *b1, const uint32_t b1_len)
         return out;
     }
 
-    out->s = realloc(out->s, out->l + b1_len + 1);
-    if (out->s == NULL)
+    // HINT: out->l + b1_len + 1 must fit into 32 bits, or it would wrap around
+    if (b1_len >= (UINT32_MAX - out->l))
     {
-        // HINT: what to do here?? FIX ME
-        CSORMA_LOGGER_ERROR("!! PANIC !! realloc failed, returning original data !!");
+        CSORMA_LOGGER_ERROR("string would get too long");
+        out->failed = 1;
+        return out;
+    }
+
+    // HINT: use a new buffer and free the old one last, because `b1` can point into the old one
+    uint8_t *new_s = calloc(1, (size_t)out->l + b1_len + 1);
+    if (new_s == NULL)
+    {
+        CSORMA_LOGGER_ERROR("out of memory, returning original data");
+        out->failed = 1;
         return out;  /* original data preserved */
     }
-    // HINT: set the "current" end position
-    out->cur = out->s + out->l;
-    // HINT: zero out the new region of the buffer including the zero byte at the end
-    memset(out->cur, 0, b1_len + 1);
+    if (out->s != NULL)
+    {
+        memcpy(new_s, out->s, out->l);
+    }
     CSORMA_LOGGER_DEBUG("%d %p", b1_len, b1);
     // HINT: add the new string `b1` at the end
-    memcpy(out->cur, b1, b1_len);
+    memcpy(new_s + out->l, b1, b1_len);
+    free(out->s);
+    out->s = new_s;
+    // HINT: set the "current" end position
+    out->cur = out->s + out->l;
     // HINT: set the new length (this is without NULL terminator)
     out->l = out->l + b1_len;
     // HINT: set the new "current" end position
@@ -165,16 +219,39 @@ void csorma_str_free(csorma_s *s)
     free(s);
 }
 
+/*
+ * returns true  when the string exists and is complete
+ *         false when it is NULL, or when some text could not be added to it
+ */
+bool csorma_str_is_ok(const csorma_s *s)
+{
+    if (s == NULL)
+    {
+        return false;
+    }
+    if (s->s == NULL)
+    {
+        return false;
+    }
+    if (s->failed != 0)
+    {
+        return false;
+    }
+    return true;
+}
+
 void bindvar_dump(OrmaBindvars *b, int32_t offset)
 {
     if (b == NULL)
     {
         CSORMA_LOGGER_ERROR("bindvar: empty");
+        return;
     }
 
     if (b->items == 0)
     {
         CSORMA_LOGGER_ERROR("bindvar: has zero items");
+        return;
     }
 
     CSORMA_LOGGER_ALWAYS("bindvar: count=%d", b->items);
@@ -209,7 +286,12 @@ OrmaBindvars *bindvar_init(OrmaBindvars *b)
 {
     if (b == NULL)
     {
+        // HINT: calloc sets items to 0 and b to NULL. returns NULL when out of memory (but still make it explicit below. for clarity)
         b = calloc(1, sizeof(OrmaBindvars));
+        if (b == NULL)
+        {
+            return NULL;
+        }
         b->items = 0;
         b->b = NULL;
     }
@@ -242,25 +324,43 @@ void bindvar_free(OrmaBindvars *b)
     free(b);
 }
 
+/*
+ * make room for one more item at the end.
+ * returns the new (zeroed) item, or NULL when out of memory. then `b` is unchanged.
+ * the caller must increase b->items.
+ */
+static OrmaBindvar *bindvar_grow(OrmaBindvars *b)
+{
+    size_t new_size = sizeof(OrmaBindvar) * ((size_t)b->items + 1);
+    OrmaBindvar *new_b = realloc(b->b, new_size);
+    if (new_b == NULL)
+    {
+        CSORMA_LOGGER_ERROR("bindvar: out of memory");
+        return NULL;
+    }
+    b->b = new_b;
+
+    OrmaBindvar *new_item = new_b + b->items;
+    memset(new_item, 0, sizeof(OrmaBindvar));
+    return new_item;
+}
+
+// HINT: takes ownership of `s`. if it can not be added, then `s` is freed here
 OrmaBindvars *bindvar_add_s(OrmaBindvars *b, csorma_s *s)
 {
+    b = bindvar_init(b);
     if (b == NULL)
     {
-        b = calloc(1, sizeof(OrmaBindvars));
-        b->items = 0;
-        b->b = NULL;
+        csorma_str_free(s);
+        return NULL;
     }
 
-    int size = sizeof(OrmaBindvar) * (b->items + 1);
-    b->b = realloc(b->b, size);
-    OrmaBindvar *tmp = b->b;
-    if (b->items > 0)
+    OrmaBindvar *tmp = bindvar_grow(b);
+    if (tmp == NULL)
     {
-        tmp = tmp + b->items;
-        memset(tmp, 0, sizeof(OrmaBindvar));
+        csorma_str_free(s);
+        return b;
     }
-    tmp->n = 0;
-    tmp->s = NULL;
 
     // HINT: add the csorma string here
     tmp->s = s;
@@ -273,23 +373,17 @@ OrmaBindvars *bindvar_add_s(OrmaBindvars *b, csorma_s *s)
 
 OrmaBindvars *bindvar_add_n(OrmaBindvars *b, int64_t n, const BINDVAR_TYPE t)
 {
+    b = bindvar_init(b);
     if (b == NULL)
     {
-        b = calloc(1, sizeof(OrmaBindvars));
-        b->items = 0;
-        b->b = NULL;
+        return NULL;
     }
 
-    int size = sizeof(OrmaBindvar) * (b->items + 1);
-    b->b = realloc(b->b, size);
-    OrmaBindvar *tmp = b->b;
-    if (b->items > 0)
+    OrmaBindvar *tmp = bindvar_grow(b);
+    if (tmp == NULL)
     {
-        tmp = tmp + b->items;
-        memset(tmp, 0, sizeof(OrmaBindvar));
+        return b;
     }
-    tmp->n = 0;
-    tmp->s = NULL;
 
     // HINT: add the number here
     tmp->n = n;
@@ -419,9 +513,25 @@ void bind_all_where_bindvars(sqlite3_stmt *stmt, const OrmaBindvars *bind_where_
     }
 }
 
+// HINT: when a bindvar could not be added, then the SQL text must not be used
+static void mark_sql_if_bindvar_missing(csorma_s *sql, const OrmaBindvars *bind_vars, const int64_t items_before)
+{
+    if (bind_vars->items == items_before)
+    {
+        sql->failed = 1;
+    }
+}
+
 void bind_to_set_sql_int(csorma_s *sql_set, OrmaBindvars *bind_set_vars, const char *static_text,
                         int64_t value_int_any, const BINDVAR_TYPE bt)
 {
+    if ((sql_set == NULL) || (bind_set_vars == NULL))
+    {
+        CSORMA_LOGGER_ERROR("NULL pointer given");
+        return;
+    }
+
+    const int64_t items_before = bind_set_vars->items;
     sql_set = csorma_str_con(sql_set, static_text, strlen(static_text));
     sql_set = csorma_str_int32t(sql_set, __BINDVAR_OFFSET_SET + bind_set_vars->items);
     sql_set = csorma_str_con_space(sql_set);
@@ -437,20 +547,37 @@ void bind_to_set_sql_int(csorma_s *sql_set, OrmaBindvars *bind_set_vars, const c
     {
         bind_set_vars = bindvar_add_n(bind_set_vars, (bool)value_int_any, BINDVAR_TYPE_Boolean);
     }
+    mark_sql_if_bindvar_missing(sql_set, bind_set_vars, items_before);
 }
 
 void bind_to_set_sql_string(csorma_s *sql_set, OrmaBindvars *bind_set_vars, const char *static_text,
                         csorma_s *value_str, const BINDVAR_TYPE UNUSED(bt))
 {
+    if ((sql_set == NULL) || (bind_set_vars == NULL))
+    {
+        CSORMA_LOGGER_ERROR("NULL pointer given");
+        // HINT: this function owns `value_str`, so do not leak it
+        csorma_str_free(value_str);
+        return;
+    }
+
+    const int64_t items_before = bind_set_vars->items;
     sql_set = csorma_str_con(sql_set, static_text, strlen(static_text));
     sql_set = csorma_str_int32t(sql_set, __BINDVAR_OFFSET_SET + bind_set_vars->items);
     sql_set = csorma_str_con_space(sql_set);
     bind_set_vars = bindvar_add_s(bind_set_vars, value_str);
+    mark_sql_if_bindvar_missing(sql_set, bind_set_vars, items_before);
 }
 
 void add_to_orderby_asc_sql(csorma_s *sql_orderby, const char *column_name, const bool asc)
 {
-    if ((sql_orderby == NULL) || (sql_orderby->l == 0))
+    if ((sql_orderby == NULL) || (column_name == NULL))
+    {
+        CSORMA_LOGGER_ERROR("NULL pointer given");
+        return;
+    }
+
+    if (sql_orderby->l == 0)
     {
         const char* st1 = " order by ";
         sql_orderby = csorma_str_con(sql_orderby, st1, strlen(st1));
@@ -477,6 +604,13 @@ void add_to_orderby_asc_sql(csorma_s *sql_orderby, const char *column_name, cons
 void bind_to_where_sql_int(csorma_s *sql_where, OrmaBindvars *bind_where_vars, const char *static_text,
                         int64_t value_int_any, const BINDVAR_TYPE bt, const char* static_post_text)
 {
+    if ((sql_where == NULL) || (bind_where_vars == NULL))
+    {
+        CSORMA_LOGGER_ERROR("NULL pointer given");
+        return;
+    }
+
+    const int64_t items_before = bind_where_vars->items;
     sql_where = csorma_str_con(sql_where, static_text, strlen(static_text));
     sql_where = csorma_str_int32t(sql_where, __BINDVAR_OFFSET_WHERE + bind_where_vars->items);
     sql_where = csorma_str_con_space(sql_where);
@@ -493,26 +627,52 @@ void bind_to_where_sql_int(csorma_s *sql_where, OrmaBindvars *bind_where_vars, c
     {
         bind_where_vars = bindvar_add_n(bind_where_vars, (bool)value_int_any, BINDVAR_TYPE_Boolean);
     }
+    mark_sql_if_bindvar_missing(sql_where, bind_where_vars, items_before);
 }
 
 void bind_to_where_sql_string(csorma_s *sql_where, OrmaBindvars *bind_where_vars, const char *static_text,
                         csorma_s *value_str, const BINDVAR_TYPE UNUSED(bt), const char* static_post_text)
 {
+    if ((sql_where == NULL) || (bind_where_vars == NULL))
+    {
+        CSORMA_LOGGER_ERROR("NULL pointer given");
+        // HINT: this function owns `value_str`, so do not leak it
+        csorma_str_free(value_str);
+        return;
+    }
+
+    const int64_t items_before = bind_where_vars->items;
     sql_where = csorma_str_con(sql_where, static_text, strlen(static_text));
     sql_where = csorma_str_int32t(sql_where, __BINDVAR_OFFSET_WHERE + bind_where_vars->items);
     sql_where = csorma_str_con_space(sql_where);
     sql_where = csorma_str_con(sql_where, static_post_text, strlen(static_post_text));
     bind_where_vars = bindvar_add_s(bind_where_vars, value_str);
+    mark_sql_if_bindvar_missing(sql_where, bind_where_vars, items_before);
 }
 
 void add_to_where_sql_string(csorma_s *sql_where, const char *static_text)
 {
+    if ((sql_where == NULL) || (static_text == NULL))
+    {
+        CSORMA_LOGGER_ERROR("NULL pointer given");
+        return;
+    }
+
     sql_where = csorma_str_con(sql_where, static_text, strlen(static_text));
 }
 
 static uint8_t* str_buf_concat(const uint8_t *b1, const uint32_t b1_len, const uint8_t *b2, const uint32_t b2_len)
 {
-    uint8_t *out = calloc(1, b1_len + b2_len + 1);
+    if (((b1 == NULL) && (b1_len > 0)) || ((b2 == NULL) && (b2_len > 0)))
+    {
+        return NULL;
+    }
+    // HINT: b1_len + b2_len + 1 must fit into 32 bits, or it would wrap around
+    if (b2_len >= (UINT32_MAX - b1_len))
+    {
+        return NULL;
+    }
+    uint8_t *out = calloc(1, (size_t)b1_len + b2_len + 1);
     if (out == NULL)
     {
         return NULL;
@@ -561,17 +721,12 @@ OrmaDatabase* OrmaDatabase_init(const uint8_t *directory_name, const uint32_t di
     }
     CSORMA_LOGGER_DEBUG("creating database");
     OrmaDatabase *o = (OrmaDatabase*)calloc(1, sizeof(OrmaDatabase));
-
-    if (pthread_mutex_init(&__sorma_global_last_inserted_rowid___mutex, NULL) != 0)
+    if (o == NULL)
     {
-        CSORMA_LOGGER_ERROR("error creating __sorma_global_last_inserted_rowid___mutex");
-        CSORMA_LOGGER_DEBUG("closing database");
+        CSORMA_LOGGER_ERROR("out of memory");
         sqlite3_close(db);
-        free(o);
-        CSORMA_LOGGER_DEBUG("database closed");
         return NULL;
     }
-    CSORMA_LOGGER_DEBUG("__sorma_global_last_inserted_rowid___mutex created");
 
     // FIX: set a busy timeout so concurrent access retries instead of
     // failing immediately with SQLITE_BUSY. Without this, any concurrent
@@ -599,6 +754,11 @@ OrmaDatabase* OrmaDatabase_init(const uint8_t *directory_name, const uint32_t di
 int OrmaDatabase_key(OrmaDatabase *o, const uint8_t *key, const uint32_t key_len)
 {
 #ifdef ENCRYPT_CSORMA
+    if ((o == NULL) || (o->db == NULL) || (key == NULL))
+    {
+        CSORMA_LOGGER_ERROR("NULL pointer given");
+        return CSORMA_GENERIC_RESULT_ERROR;
+    }
     int result = sqlite3_key(o->db, key, key_len);
     return result;
 #else
@@ -629,7 +789,8 @@ void OrmaDatabase_shutdown(OrmaDatabase *o)
         return;
     }
     CSORMA_LOGGER_DEBUG("closing database");
-    sqlite3_close(o->db);
+    // HINT: with open statements sqlite3_close() fails and leaks. sqlite3_close_v2() waits for them.
+    sqlite3_close_v2(o->db);
     CSORMA_LOGGER_DEBUG("database closed");
     o->db = NULL;
     o->user_data = NULL;
@@ -669,9 +830,20 @@ CSORMA_GENERIC_RESULT OrmaDatabase_run_multi_sql(const OrmaDatabase *o, const ui
 
 int64_t OrmaDatabase_run_sql_int64(const OrmaDatabase *o, const uint8_t *sqltxt)
 {
+    if ((o == NULL) || (o->db == NULL))
+    {
+        CSORMA_LOGGER_ERROR("database is NULL");
+        return 0;
+    }
+
     int64_t result = 0;
-    sqlite3_stmt *res;
+    sqlite3_stmt *res = NULL;
     csorma_s *sql_txt = csorma_str2_build((const char *)sqltxt);
+    if (sql_txt == NULL)
+    {
+        CSORMA_LOGGER_ERROR("SQL text is NULL or out of memory");
+        return 0;
+    }
     if (CSORMA_TRACE) { CSORMA_LOGGER_ALWAYS("%s", sql_txt->s); }
 
     int rc = sqlite3_prepare_v2(o->db, (const char *)sql_txt->s, -1, &res, 0);
@@ -721,7 +893,17 @@ int64_t OrmaDatabase_run_sql_int64(const OrmaDatabase *o, const uint8_t *sqltxt)
 
 void OrmaDatabase_set_schema_upgrade_callback(OrmaDatabase_schema_upgrade_callback *schema_upgrade_callback)
 {
+    pthread_mutex_lock(&schema_upgrade_callback_mutex);
     OrmaDatabase_self_schema_upgrade_callback = schema_upgrade_callback;
+    pthread_mutex_unlock(&schema_upgrade_callback_mutex);
+}
+
+static OrmaDatabase_schema_upgrade_callback *get_schema_upgrade_callback(void)
+{
+    pthread_mutex_lock(&schema_upgrade_callback_mutex);
+    OrmaDatabase_schema_upgrade_callback *callback = OrmaDatabase_self_schema_upgrade_callback;
+    pthread_mutex_unlock(&schema_upgrade_callback_mutex);
+    return callback;
 }
 
 static uint32_t get_current_db_version(const OrmaDatabase *o)
@@ -757,7 +939,14 @@ static void set_new_db_version(const OrmaDatabase *o, int new_version)
     out = csorma_str_int32t(out, new_version);
     const char *end_part = "';";
     out = csorma_str_con(out, end_part, strlen(end_part));
-    OrmaDatabase_run_multi_sql(o, out->s);
+    if (csorma_str_is_ok(out))
+    {
+        OrmaDatabase_run_multi_sql(o, out->s);
+    }
+    else
+    {
+        CSORMA_LOGGER_ERROR("out of memory, DB version not updated");
+    }
     csorma_str_free(out);
 }
 
@@ -776,9 +965,11 @@ void OrmaDatabase_do_schema_upgrade(const OrmaDatabase *o, uint32_t target_schem
         for (uint32_t cur=current_db_schema_version;cur<THIS_DB_SCHEMA_VERSION;cur++)
         {
             CSORMA_LOGGER_INFO("calling schema upgrade callback function for %d -> %d", (int)cur, (int)(cur + 1));
-            if (OrmaDatabase_self_schema_upgrade_callback != NULL)
+            // HINT: use a local copy, another thread could change the global one at any time
+            OrmaDatabase_schema_upgrade_callback *callback = get_schema_upgrade_callback();
+            if (callback != NULL)
             {
-                OrmaDatabase_self_schema_upgrade_callback(cur, (cur + 1));
+                callback(cur, (cur + 1));
             }
         }
     }

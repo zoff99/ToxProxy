@@ -28,6 +28,7 @@ typedef struct csorma_s {
     uint8_t* cur;
     uint32_t l;
     uint8_t n;
+    uint8_t failed; // 1 if some text could not be added (e.g. out of memory). never run it as SQL then
     uint8_t* s;
 } csorma_s;
 

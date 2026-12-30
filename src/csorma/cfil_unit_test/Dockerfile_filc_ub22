@@ -1,0 +1,51 @@
+#
+# Fil-C (https://fil-c.org) build environment for csorma.
+#
+# Fil-C is a memory safe C compiler. A program that reads or writes outside of
+# an object, or uses freed memory, is stopped with a "filc panic".
+#
+# used by: run_docker_filc.sh
+#
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# HINT: java is needed to run csorma_generator.java
+RUN apt-get update && \
+    apt-get -y install --no-install-recommends \
+        binutils \
+        ca-certificates \
+        curl \
+        file \
+        linux-libc-dev \
+        make \
+        openjdk-17-jdk-headless \
+        patchelf \
+        rsync \
+        xz-utils && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------------------
+# Fil-C compiler (x86_64 binary release, comes with its own musl libc)
+# ---------------------------------------------------------------------------
+ENV FILC_VERSION=0.687
+ENV FILC_SHA256=aab538401f78a47ab261ee79afed8c6b99e1d4848e263ae159a75b03c1288da1
+ENV FILC_CC=/opt/filc/build/bin/clang
+
+RUN mkdir -p /opt/filc && cd /tmp && \
+    curl -fL -o filc.tar.xz \
+      "https://github.com/pizlonator/fil-c/releases/download/v${FILC_VERSION}/filc-${FILC_VERSION}-linux-x86_64.tar.xz" && \
+    echo "${FILC_SHA256}  filc.tar.xz" | sha256sum -c - && \
+    tar -xf filc.tar.xz -C /opt/filc --strip-components=1 && \
+    rm -f filc.tar.xz && \
+    cd /opt/filc && ./setup.sh
+
+# smoke test: the compiler works, and an out of bounds write gets caught
+RUN cd /tmp && \
+    printf '#include <stdlib.h>\nint main(int c,char**v){char*p=malloc(16);p[c>1?16:0]=1;return 0;}\n' > filc_t.c && \
+    "$FILC_CC" -O2 -g -o filc_t filc_t.c && \
+    ./filc_t && \
+    if ./filc_t x 2>/tmp/filc_t.log ; then echo "Fil-C did not catch the overflow" ; exit 1 ; fi && \
+    grep -q 'filc panic' /tmp/filc_t.log && \
+    rm -f filc_t filc_t.c filc_t.log

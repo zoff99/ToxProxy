@@ -320,6 +320,36 @@ you can download the generated sqlcipher code from https://github.com/zoff99/gen
 | 4 | Missing `sqlite3_busy_timeout` | `test_busy` | ✅ Fixed |
 | 5 | `csorma_str_con(s, NULL, n>0)` crash | `test_str_con_null` | ✅ Fixed |
 | 6 | `csorma_str_build(NULL, n>0)` crash | `test_str_con_null` | ✅ Fixed |
+| 7 | use after free when appending a string to itself | `test_memory_safety` | ✅ Fixed |
+| 8 | buffer overflow with huge string lengths | `test_memory_safety` | ✅ Fixed |
+| 9 | crashes and leaks when out of memory | `test_memory_safety` | ✅ Fixed |
+| 10 | crashes on NULL database, SQL text or path | `test_memory_safety` | ✅ Fixed |
+| 11 | rowid mutex initialized again by a second `OrmaDatabase_init` | `test_memory_safety` | ✅ Fixed |
+| 12 | leaked DB handle when a statement is still open on shutdown | `test_memory_safety` | ✅ Fixed |
+| 13 | `DELETE` or `UPDATE` without its `WHERE` part when out of memory | `test_table` | ✅ Fixed |
+
+### Run the tests with Fil-C
+[Fil-C](https://fil-c.org) is a memory safe C compiler. It stops a program at the first memory error.<br>
+you need docker on a x86_64 machine:
+```bash
+cd ./cfil_unit_test/
+./run_docker_filc.sh build # only needed once
+./run_docker_filc.sh
+```
+
+### Test coverage
+Coverage shows how much of the code is really used when all tests are run. Lines that are never used can hide bugs.<br>
+It is measured for the csorma code and for the generated code of the example tables, but not for SQLite itself.
+<br>
+<img src="https://github.com/zoff99/csorma/releases/download/nightly/coverage_01_screen.png" width="600">
+<br>
+CI makes this image from the real console output on each push to master.
+The commit and the date and time (UTC) at the bottom show how old it is.<br>
+to measure it yourself, you need gcc, make, java and gcovr:
+```bash
+cd ./unit_test/
+./run_coverage.sh
+```
 
 ### Automated Screenshots taken from CI
 <img src="https://github.com/zoff99/csorma/releases/download/nightly/console_01_screen-0.png" width="300">

@@ -19,23 +19,20 @@ static void __free_all_bindvars(__@@@TABLE@@@__ *t)
     bindvar_free(t->bind_where_vars);
 }
 
-static __@@@TABLE@@@__List* __append___@@@TABLElc@@@___list(__@@@TABLE@@@__List *l, __@@@TABLE@@@__ *t)
+// HINT: returns false when out of memory. then the list is unchanged and the caller still owns `t`
+static bool __append___@@@TABLElc@@@___list(__@@@TABLE@@@__List *l, __@@@TABLE@@@__ *t)
 {
-    if (l == NULL)
+    size_t new_size = sizeof(__@@@TABLE@@@__ *) * ((size_t)l->items + 1);
+    __@@@TABLE@@@__ **new_l = realloc(l->l, new_size);
+    if (new_l == NULL)
     {
-        return NULL;
+        CSORMA_LOGGER_ERROR("out of memory");
+        return false;
     }
-    int psize = sizeof(__@@@TABLE@@@__ *);
-    int size = psize * (l->items + 1);
-    l->l = realloc(l->l, size);
-    uint8_t *m_t = (uint8_t *)l->l;
-    m_t = m_t + (l->items * psize);
-    memset(m_t, 0, psize);
-    __@@@TABLE@@@__ **mt2 = l->l;
-    mt2 = mt2 + l->items;
-    *mt2 = t;
+    l->l = new_l;
+    l->l[l->items] = t;
     l->items++;
-    return l;
+    return true;
 }
 
 // --------- main DB access functions ---------
@@ -44,7 +41,19 @@ static __@@@TABLE@@@__List* __append___@@@TABLElc@@@___list(__@@@TABLE@@@__List 
 
 static __@@@TABLE@@@__List* _to_list(__@@@TABLE@@@__* t)
 {
+    if (t == NULL)
+    {
+        return NULL;
+    }
+
+    // HINT: calloc sets items to 0 and l to NULL (still set it below, for clarity)
     __@@@TABLE@@@__List *result = calloc(1, sizeof(__@@@TABLE@@@__List));
+    if (result == NULL)
+    {
+        CSORMA_LOGGER_ERROR("out of memory");
+        __free___@@@TABLElc@@@__(t);
+        return NULL;
+    }
     result->items = 0;
     result->l = NULL;
 
@@ -53,13 +62,24 @@ static __@@@TABLE@@@__List* _to_list(__@@@TABLE@@@__* t)
     t->sql_start = csorma_str_con(t->sql_start, __TABLE_NAME, strlen(__TABLE_NAME));
     t->sql_start = csorma_str_con(t->sql_start, "\"", strlen("\""));
 
-    sqlite3_stmt *res;
+    sqlite3_stmt *res = NULL;
     csorma_s *sql_txt = csorma_str_con2(NULL, t->sql_start);
     sql_txt = csorma_str_con2(sql_txt, t->sql_where);
     sql_txt = csorma_str_con2(sql_txt, t->sql_orderby);
-    if (CSORMA_TRACE) { CSORMA_LOGGER_ALWAYS("%s", sql_txt->s); }
 
-    int rc = sqlite3_prepare_v2(t->db, (const char *)sql_txt->s, -1, &res, 0);
+    int rc = SQLITE_NOMEM;
+    if (csorma_str_is_ok(sql_txt))
+    {
+        if (CSORMA_TRACE)
+        {
+            CSORMA_LOGGER_ALWAYS("%s", sql_txt->s);
+        }
+        rc = sqlite3_prepare_v2(t->db, (const char *)sql_txt->s, -1, &res, 0);
+    }
+    else
+    {
+        CSORMA_LOGGER_ERROR("SQL text is incomplete, it will not be run");
+    }
     CSORMA_LOGGER_DEBUG("rc=%d", rc);
     CSORMA_LOGGER_DEBUG("err=%s", sqlite3_errmsg(t->db));
 
@@ -87,10 +107,25 @@ static __@@@TABLE@@@__List* _to_list(__@@@TABLE@@@__* t)
 
             // --------------------------------
             __@@@TABLE@@@__ *tx = __new___@@@TABLElc@@@__(t->db);
+            if (tx == NULL)
+            {
+                break;
+            }
+            // HINT: set to false below, when a string column could not be read
+            bool row_ok = true;
             // -----
 __@@@COLUMNS_SETTERS_01@@@__
             // -----
-            result = __append___@@@TABLElc@@@___list(result, tx);
+            if (row_ok)
+            {
+                row_ok = __append___@@@TABLElc@@@___list(result, tx);
+            }
+            if (!row_ok)
+            {
+                CSORMA_LOGGER_ERROR("could not read row, stop reading");
+                __free___@@@TABLElc@@@__(tx);
+                break;
+            }
             // --------------------------------
         }
         else if (step == SQLITE_BUSY)
@@ -121,17 +156,33 @@ static int64_t _count(__@@@TABLE@@@__* t)
 {
     int64_t result = -1;
 
+    if (t == NULL)
+    {
+        return result;
+    }
+
     t->sql_start = csorma_str_con(t->sql_start, __SELECT_COUNT_START, strlen(__SELECT_COUNT_START));
     t->sql_start = csorma_str_con(t->sql_start, "\"", strlen("\""));
     t->sql_start = csorma_str_con(t->sql_start, __TABLE_NAME, strlen(__TABLE_NAME));
     t->sql_start = csorma_str_con(t->sql_start, "\"", strlen("\""));
 
-    sqlite3_stmt *res;
+    sqlite3_stmt *res = NULL;
     csorma_s *sql_txt = csorma_str_con2(NULL, t->sql_start);
     sql_txt = csorma_str_con2(sql_txt, t->sql_where);
-    if (CSORMA_TRACE) { CSORMA_LOGGER_ALWAYS("%s", sql_txt->s); }
 
-    int rc = sqlite3_prepare_v2(t->db, (const char *)sql_txt->s, -1, &res, 0);
+    int rc = SQLITE_NOMEM;
+    if (csorma_str_is_ok(sql_txt))
+    {
+        if (CSORMA_TRACE)
+        {
+            CSORMA_LOGGER_ALWAYS("%s", sql_txt->s);
+        }
+        rc = sqlite3_prepare_v2(t->db, (const char *)sql_txt->s, -1, &res, 0);
+    }
+    else
+    {
+        CSORMA_LOGGER_ERROR("SQL text is incomplete, it will not be run");
+    }
     CSORMA_LOGGER_DEBUG("rc=%d", rc);
     CSORMA_LOGGER_DEBUG("err=%s", sqlite3_errmsg(t->db));
 
@@ -175,13 +226,24 @@ static int64_t _execute(__@@@TABLE@@@__ *t)
         return afftect_rows;
     }
 
-    sqlite3_stmt *res;
+    sqlite3_stmt *res = NULL;
     csorma_s *sql_txt = csorma_str_con2(NULL, t->sql_start);
     sql_txt = csorma_str_con2(sql_txt, t->sql_set);
     sql_txt = csorma_str_con2(sql_txt, t->sql_where);
-    if (CSORMA_TRACE) { CSORMA_LOGGER_ALWAYS("%s", sql_txt->s); }
 
-    int rc = sqlite3_prepare_v2(t->db, (const char *)sql_txt->s, -1, &res, 0);
+    int rc = SQLITE_NOMEM;
+    if (csorma_str_is_ok(sql_txt))
+    {
+        if (CSORMA_TRACE)
+        {
+            CSORMA_LOGGER_ALWAYS("%s", sql_txt->s);
+        }
+        rc = sqlite3_prepare_v2(t->db, (const char *)sql_txt->s, -1, &res, 0);
+    }
+    else
+    {
+        CSORMA_LOGGER_ERROR("SQL text is incomplete, it will not be run");
+    }
     CSORMA_LOGGER_DEBUG("rc=%d", rc);
     CSORMA_LOGGER_DEBUG("err=%s", sqlite3_errmsg(t->db));
 
@@ -234,15 +296,26 @@ int64_t __insert_into___@@@TABLElc@@@__(__@@@TABLE@@@__ *t)
     t->sql_start = csorma_str_con(t->sql_start, __TABLE_NAME, strlen(__TABLE_NAME));
     t->sql_start = csorma_str_con(t->sql_start, "\"", strlen("\""));
 
-    sqlite3_stmt *res;
+    sqlite3_stmt *res = NULL;
     csorma_s *sql_txt = csorma_str_con2(NULL, t->sql_start);
 
 __@@@COLUMNS_INSERTER_01@@@__
 
     sql_txt = csorma_str_con(sql_txt, sql1, strlen(sql1));
-    if (CSORMA_TRACE) { CSORMA_LOGGER_ALWAYS("%s", sql_txt->s); }
 
-    int rc = sqlite3_prepare_v2(t->db, (const char *)sql_txt->s, -1, &res, 0);
+    int rc = SQLITE_NOMEM;
+    if (csorma_str_is_ok(sql_txt))
+    {
+        if (CSORMA_TRACE)
+        {
+            CSORMA_LOGGER_ALWAYS("%s", sql_txt->s);
+        }
+        rc = sqlite3_prepare_v2(t->db, (const char *)sql_txt->s, -1, &res, 0);
+    }
+    else
+    {
+        CSORMA_LOGGER_ERROR("SQL text is incomplete, it will not be run");
+    }
     CSORMA_LOGGER_DEBUG("rc=%d", rc);
     CSORMA_LOGGER_DEBUG("err=%s", sqlite3_errmsg(t->db));
 
@@ -311,6 +384,7 @@ void __free___@@@TABLElc@@@___list(__@@@TABLE@@@__List *l)
 
     if (l->l == NULL)
     {
+        free(l);
         return;
     }
 
@@ -351,16 +425,29 @@ __@@@FUNCS_FREE_STRS01@@@__
 __@@@TABLE@@@__* __new___@@@TABLElc@@@__(void *db)
 {
     __@@@TABLE@@@__ *t = calloc(1, sizeof(__@@@TABLE@@@__));
+    if (t == NULL)
+    {
+        CSORMA_LOGGER_ERROR("out of memory");
+        return NULL;
+    }
     // --------------
     t->sql_where = csorma_str_con(t->sql_where, __WHERE_INIT, strlen(__WHERE_INIT));
-    CSORMA_LOGGER_DEBUG("sql_where:%p %s", t->sql_where, t->sql_where->s);
     t->sql_set = csorma_str_con(t->sql_set, __SET_INIT, strlen(__SET_INIT));
-    CSORMA_LOGGER_DEBUG("sql_set:%p %s", t->sql_set, t->sql_set->s);
     t->sql_orderby = csorma_str_con(t->sql_orderby, __ORDER_BY, strlen(__ORDER_BY));
-    CSORMA_LOGGER_DEBUG("sql_orderby:%p %s", t->sql_orderby, t->sql_orderby->s);
     // --------------
     t->bind_where_vars = bindvar_init(t->bind_where_vars);
     t->bind_set_vars = bindvar_init(t->bind_set_vars);
+    // --------------
+    const bool sql_ok = csorma_str_is_ok(t->sql_where) && csorma_str_is_ok(t->sql_set) && csorma_str_is_ok(t->sql_orderby);
+    if ((!sql_ok) || (t->bind_where_vars == NULL) || (t->bind_set_vars == NULL))
+    {
+        CSORMA_LOGGER_ERROR("out of memory");
+        __free___@@@TABLElc@@@__(t);
+        return NULL;
+    }
+    CSORMA_LOGGER_DEBUG("sql_where:%p %s", t->sql_where, t->sql_where->s);
+    CSORMA_LOGGER_DEBUG("sql_set:%p %s", t->sql_set, t->sql_set->s);
+    CSORMA_LOGGER_DEBUG("sql_orderby:%p %s", t->sql_orderby, t->sql_orderby->s);
     // --------------
 
 
@@ -403,6 +490,10 @@ __@@@TABLE@@@__* __update___@@@TABLElc@@@__(void *db)
 {
     CSORMA_LOGGER_DEBUG("db: %p", db);
     __@@@TABLE@@@__ *t = __new___@@@TABLElc@@@__(db);
+    if (t == NULL)
+    {
+        return NULL;
+    }
     t->sql_start = csorma_str_con(t->sql_start, __UPDATE_START, strlen(__UPDATE_START));
     t->sql_start = csorma_str_con(t->sql_start, "\"", strlen("\""));
     t->sql_start = csorma_str_con(t->sql_start, __TABLE_NAME, strlen(__TABLE_NAME));
@@ -414,6 +505,10 @@ __@@@TABLE@@@__* __delete_from___@@@TABLElc@@@__(void *db)
 {
     CSORMA_LOGGER_DEBUG("db: %p", db);
     __@@@TABLE@@@__ *t = __new___@@@TABLElc@@@__(db);
+    if (t == NULL)
+    {
+        return NULL;
+    }
     t->sql_start = csorma_str_con(t->sql_start, __DELETE_START, strlen(__DELETE_START));
     t->sql_start = csorma_str_con(t->sql_start, "\"", strlen("\""));
     t->sql_start = csorma_str_con(t->sql_start, __TABLE_NAME, strlen(__TABLE_NAME));
