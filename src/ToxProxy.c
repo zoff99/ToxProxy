@@ -2559,53 +2559,54 @@ static void group_message_callback(Tox *tox, uint32_t groupnumber, uint32_t peer
     free(text);
 }
 
+// HINT: enough space for the longest name from name0_list + " " + the longest name from name1_list
+#define RANDOM_PEER_NAME_SIZE 100
+
+/*
+ * Make up a name like "Emma Smith". The proxy uses such a name in groups, so it looks like any other peer.
+ */
+static void make_random_peer_name(char *name, size_t name_size)
+{
+    const char *first_name = name0_list[randombytes_uniform(num_entries_name0_list)];
+    const char *last_name = name1_list[randombytes_uniform(num_entries_name1_list)];
+    snprintf(name, name_size, "%s %s", first_name, last_name);
+}
+
+/*
+ * A friend has invited the proxy into a group. The proxy joins with a random name.
+ */
 static void group_invite_cb(Tox *tox, uint32_t friend_number, const uint8_t *invite_data, size_t length,
                                  const uint8_t *UNUSED(group_name), size_t UNUSED(group_name_length), void *UNUSED(user_data))
 {
-    Tox_Err_Group_Invite_Accept error;
+    char new_peer_name[RANDOM_PEER_NAME_SIZE];
+    CLEAR(new_peer_name);
+    make_random_peer_name(new_peer_name, sizeof(new_peer_name));
+    dbg(LOGLEVEL_DEBUG, "new peername=%s", new_peer_name);
 
-    const int max_len = 1000;
-    int random_index_0 = randombytes_uniform(num_entries_name0_list);
-    const char *random_entry_0 = name0_list[random_index_0];
-    // printf("Random Entry 0: %s\n", random_entry_0);
-    int random_index_1 = randombytes_uniform(num_entries_name1_list);
-    const char *random_entry_1 = name1_list[random_index_1];
-    // printf("Random Entry 1: %s\n", random_entry_1);
-    char *new_peer_name = calloc(1, max_len);
-    if (new_peer_name != NULL)
+    Tox_Err_Group_Invite_Accept error = TOX_ERR_GROUP_INVITE_ACCEPT_OK;
+    uint32_t new_grp_num = tox_group_invite_accept(tox, friend_number, invite_data, length,
+                                (const uint8_t *)new_peer_name, strlen(new_peer_name),
+                                NULL, 0,
+                                &error);
+
+    if (new_grp_num == UINT32_MAX)
     {
-        snprintf(new_peer_name, (max_len - 1), "%s %s", random_entry_0, random_entry_1);
-        dbg(LOGLEVEL_DEBUG, "new peername=%s", new_peer_name);
-
-        uint32_t new_grp_num = tox_group_invite_accept(tox, friend_number, invite_data, length,
-                                    (const uint8_t *)new_peer_name, strlen(new_peer_name),
-                                    NULL, 0,
-                                    &error);
-
-        if (new_grp_num == UINT32_MAX)
-        {
-            dbg(LOGLEVEL_WARN, "tox_group_invite_accept failed");
-        }
-        else
-        {
-            uint8_t _txp_group_id_bin[tox_group_key_hex_size];
-            CLEAR(_txp_group_id_bin);
-            Tox_Err_Group_State_Queries err;
-            tox_group_get_chat_id(tox, new_grp_num, _txp_group_id_bin, &err);
-            if (err == TOX_ERR_GROUP_STATE_QUERIES_OK)
-            {
-                char _txp_group_id_hex[tox_group_key_hex_size];
-                CLEAR(_txp_group_id_hex);
-                bin2upHex(_txp_group_id_bin, TOX_GROUP_CHAT_ID_SIZE, _txp_group_id_hex, tox_group_key_hex_size);
-                add_group_to_db(_txp_group_id_hex, tox_group_key_hex_size_without_null_termin);
-            }
-
-            dbg(LOGLEVEL_INFO, "tox_group_invite_accept:%d", error);
-            updateToxSavedata(tox);
-        }
-
-        free(new_peer_name);
+        dbg(LOGLEVEL_WARN, "tox_group_invite_accept failed");
+        return;
     }
+
+    uint8_t group_id_bin[TOX_GROUP_CHAT_ID_SIZE];
+    CLEAR(group_id_bin);
+    if (tox_group_get_chat_id(tox, new_grp_num, group_id_bin, NULL))
+    {
+        char group_id_hex[(TOX_GROUP_CHAT_ID_SIZE * 2) + 1];
+        CLEAR(group_id_hex);
+        bin2upHex(group_id_bin, sizeof(group_id_bin), group_id_hex, sizeof(group_id_hex));
+        add_group_to_db(group_id_hex, tox_group_key_hex_size_without_null_termin);
+    }
+
+    dbg(LOGLEVEL_INFO, "tox_group_invite_accept:%d", error);
+    updateToxSavedata(tox);
 }
 
 static void group_custom_packet_cb(Tox *tox, uint32_t group_number, uint32_t peer_id, const uint8_t *data, size_t length, void *UNUSED(user_data))
@@ -2663,17 +2664,19 @@ static void group_self_join_cb(Tox *tox, uint32_t group_number, void *UNUSED(use
     dbg(LOGLEVEL_DEBUG, "You joined group %d", group_number);
     updateToxSavedata(tox);
 
-    Tox_Err_Group_Self_Query err;
+    // HINT: tell the middleware our own name in this group. the name is empty if it can not be read
+    uint8_t name[TOX_MAX_NAME_LENGTH + 1];
+    CLEAR(name);
+    Tox_Err_Group_Self_Query err = TOX_ERR_GROUP_SELF_QUERY_OK;
     size_t name_len = tox_group_self_get_name_size(tox, group_number, &err);
-    uint8_t *name = NULL;
-    if (err == TOX_ERR_GROUP_SELF_QUERY_OK && name_len > 0) {
-        name = calloc(1, name_len);
-        if (name) {
-            tox_group_self_get_name(tox, group_number, name, &err);
-        }
+
+    if ((err != TOX_ERR_GROUP_SELF_QUERY_OK) || (name_len > TOX_MAX_NAME_LENGTH)
+            || (!tox_group_self_get_name(tox, group_number, name, &err)))
+    {
+        name_len = 0;
     }
-    mid_on_group_self_join(g_mid_state, tox, group_number, name ? name : (const uint8_t *)"", name_len);
-    if (name) free(name);
+
+    mid_on_group_self_join(g_mid_state, tox, group_number, name, name_len);
 }
 
 static void group_join_fail_cb(Tox *tox, uint32_t group_number, Tox_Group_Join_Fail fail_type, void *UNUSED(user_data))
@@ -2735,6 +2738,9 @@ static void add_all_friends_to_db(const Tox *tox)
     free(friend_list);
 }
 
+/*
+ * At startup: every group where the proxy still has its default name "ToxProxy" gets a random name.
+ */
 static void all_groups_peer_name(Tox *tox)
 {
     size_t num_groups = tox_group_get_number_groups(tox);
@@ -2748,39 +2754,31 @@ static void all_groups_peer_name(Tox *tox)
         return;
     }
     tox_group_get_grouplist(tox, grouplist);
-    for(size_t k=0;k<num_groups;k++)
+
+    for (size_t k = 0; k < num_groups; k++)
     {
-        uint32_t gnum = grouplist[k];
-        Tox_Err_Group_Self_Query error;
-        size_t own_name_size = tox_group_self_get_name_size(tox, gnum, &error);
-        if (own_name_size == strlen(my_owm_name))
+        const uint32_t gnum = grouplist[k];
+
+        // HINT: a name with another length is not the default name, and a longer name would not fit into "name"
+        uint8_t name[TOX_MAX_NAME_LENGTH + 1];
+        CLEAR(name);
+        if (tox_group_self_get_name_size(tox, gnum, NULL) != strlen(my_owm_name))
         {
-            const int max_len = 1000;
-            uint8_t *name = calloc(1, max_len);
-            if (name != NULL)
-            {
-                tox_group_self_get_name(tox, gnum, name, &error);
-                if (strncmp((const char *)name, my_owm_name, strlen(my_owm_name)) == 0)
-                {
-                    int random_index_0 = randombytes_uniform(num_entries_name0_list);
-                    const char *random_entry_0 = name0_list[random_index_0];
-                    // printf("Random Entry 0: %s\n", random_entry_0);
-                    int random_index_1 = randombytes_uniform(num_entries_name1_list);
-                    const char *random_entry_1 = name1_list[random_index_1];
-                    // printf("Random Entry 1: %s\n", random_entry_1);
-                    char *new_peer_name = calloc(1, max_len);
-                    if (new_peer_name != NULL)
-                    {
-                        snprintf(new_peer_name, (max_len - 1), "%s %s", random_entry_0, random_entry_1);
-                        tox_group_self_set_name(tox, gnum, (const uint8_t *)new_peer_name, strlen(new_peer_name), NULL);
-                        mid_self_set_name(g_mid_state, tox, gnum, (const uint8_t *)new_peer_name, strlen(new_peer_name));
-                        dbg(LOGLEVEL_DEBUG, "gnum=%d new peername=%s", gnum, new_peer_name);
-                        free(new_peer_name);
-                    }
-                }
-                free(name);
-            }
+            continue;
         }
+
+        tox_group_self_get_name(tox, gnum, name, NULL);
+        if (strncmp((const char *)name, my_owm_name, strlen(my_owm_name)) != 0)
+        {
+            continue;
+        }
+
+        char new_peer_name[RANDOM_PEER_NAME_SIZE];
+        CLEAR(new_peer_name);
+        make_random_peer_name(new_peer_name, sizeof(new_peer_name));
+        tox_group_self_set_name(tox, gnum, (const uint8_t *)new_peer_name, strlen(new_peer_name), NULL);
+        mid_self_set_name(g_mid_state, tox, gnum, (const uint8_t *)new_peer_name, strlen(new_peer_name));
+        dbg(LOGLEVEL_DEBUG, "gnum=%d new peername=%s", gnum, new_peer_name);
     }
     free(grouplist);
 }
