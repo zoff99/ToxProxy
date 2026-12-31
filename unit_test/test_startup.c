@@ -267,6 +267,38 @@ static bool test_main_loop_offline_waits_before_bootstrap(void)
     return true;
 }
 
+static bool test_offline_bootstrap_timing(void)
+{
+    T_ASSERT_TRUE(t_env_start(), "test environment");
+
+    // HINT: the proxy goes offline right now
+    self_connection_status_cb(t_tox, TOX_CONNECTION_NONE, NULL);
+    const uint32_t went_offline = timestamp_now();
+    T_ASSERT_TRUE((went_offline - my_last_online_ts) <= (BOOTSTRAP_AFTER_OFFLINE_SECS - BOOTSTRAP_FIRST_WAIT_SECS + 1),
+                  "the timestamp is some seconds in the past, not hours");
+
+    // HINT: it gets BOOTSTRAP_FIRST_WAIT_SECS (2) seconds to come back by itself, then it bootstraps
+    T_ASSERT_FALSE(offline_bootstrap_is_due(went_offline), "not at once");
+    T_ASSERT_FALSE(offline_bootstrap_is_due(went_offline + 1), "not after 1 second");
+    T_ASSERT_TRUE(offline_bootstrap_is_due(went_offline + 4), "after 4 seconds");
+
+    // HINT: the main loop has bootstrapped and has set the timestamp. the next try is 30 seconds later
+    my_last_online_ts = went_offline;
+    T_ASSERT_FALSE(offline_bootstrap_is_due(went_offline + 1), "not 1 second after a bootstrap");
+    T_ASSERT_FALSE(offline_bootstrap_is_due(went_offline + BOOTSTRAP_AFTER_OFFLINE_SECS), "not after 30 seconds");
+    T_ASSERT_TRUE(offline_bootstrap_is_due(went_offline + BOOTSTRAP_AFTER_OFFLINE_SECS + 1), "after 31 seconds");
+    T_ASSERT_TRUE(offline_bootstrap_is_due(went_offline + 3600), "and of course after 1 hour");
+
+    // HINT: while the proxy is online it never bootstraps, however old the timestamp is
+    self_connection_status_cb(t_tox, TOX_CONNECTION_UDP, NULL);
+    T_ASSERT_FALSE(offline_bootstrap_is_due(went_offline + 3600), "online with UDP");
+    self_connection_status_cb(t_tox, TOX_CONNECTION_TCP, NULL);
+    T_ASSERT_FALSE(offline_bootstrap_is_due(went_offline + 3600), "online with TCP");
+
+    t_env_stop();
+    return true;
+}
+
 int main(void)
 {
     TEST_SUITE("startup and main loop");
@@ -280,6 +312,7 @@ int main(void)
     RUN_TEST(test_callbacks_can_be_registered);
     RUN_TEST(test_main_loop_stops_on_sigint);
     RUN_TEST(test_main_loop_offline_waits_before_bootstrap);
+    RUN_TEST(test_offline_bootstrap_timing);
     SUITE_END();
     return test_summary("startup and main loop");
 }
