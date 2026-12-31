@@ -385,11 +385,27 @@ void tox_log_cb__custom(Tox *UNUSED(tox), TOX_LOG_LEVEL level, const char *file,
                         const char *message, void *UNUSED(user_data))
 {
     int log_level = LOGLEVEL_DEBUG;
-    if (level == TOX_LOG_LEVEL_TRACE) {log_level = LOGLEVEL_DEBUG;}
-    if (level == TOX_LOG_LEVEL_DEBUG) {log_level = LOGLEVEL_DEBUG;}
-    if (level == TOX_LOG_LEVEL_INFO) {log_level = LOGLEVEL_INFO;}
-    if (level == TOX_LOG_LEVEL_WARNING) {log_level = LOGLEVEL_WARN;}
-    if (level == TOX_LOG_LEVEL_ERROR) {log_level = LOGLEVEL_ERROR;}
+
+    switch (level)
+    {
+        case TOX_LOG_LEVEL_INFO:
+            log_level = LOGLEVEL_INFO;
+            break;
+
+        case TOX_LOG_LEVEL_WARNING:
+            log_level = LOGLEVEL_WARN;
+            break;
+
+        case TOX_LOG_LEVEL_ERROR:
+            log_level = LOGLEVEL_ERROR;
+            break;
+
+        default:
+            // HINT: TOX_LOG_LEVEL_TRACE and TOX_LOG_LEVEL_DEBUG
+            log_level = LOGLEVEL_DEBUG;
+            break;
+    }
+
     dbg(log_level, "ToxCore LogMsg: [%d] %s:%d - %s:%s", (int) level, file, (int) line, func, message);
 }
 
