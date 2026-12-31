@@ -171,7 +171,10 @@ const char *shell_cmd__onstart = "./scripts/on_start.sh 2> /dev/null";
 const char *shell_cmd__ononline = "./scripts/on_online.sh 2> /dev/null";
 const char *shell_cmd__onoffline = "./scripts/on_offline.sh 2> /dev/null";
 uint32_t my_last_online_ts = 0;
+// HINT: while the proxy is offline it bootstraps again every 30 seconds
 #define BOOTSTRAP_AFTER_OFFLINE_SECS 30
+// HINT: but the first time already 2 seconds after it went offline
+#define BOOTSTRAP_FIRST_WAIT_SECS 2
 TOX_CONNECTION my_connection_status = TOX_CONNECTION_NONE;
 
 #define SYNC_TIMEOUT_SEC 3
@@ -880,15 +883,32 @@ void on_offline()
 {
     run_shell_cmd(shell_cmd__onoffline);
 
-    // if we go offline, immediately bootstrap again. maybe we can go online faster
-    // set last online timestamp into the past
-    uint32_t my_last_online_ts_ = timestamp_now();
+    // if we go offline, bootstrap again soon. maybe we can go online faster
+    // HINT: all values here are in seconds. the timestamp is set into the past, so that only
+    //       BOOTSTRAP_FIRST_WAIT_SECS are left until offline_bootstrap_is_due() says yes
+    const uint32_t now = timestamp_now();
 
-    if (my_last_online_ts_ > (BOOTSTRAP_AFTER_OFFLINE_SECS * 1000))
+    if (now > BOOTSTRAP_AFTER_OFFLINE_SECS)
     {
         // give 2 seconds to go online by itself, otherwise we bootstrap again
-        my_last_online_ts = my_last_online_ts_ - ((BOOTSTRAP_AFTER_OFFLINE_SECS - 2) * 1000);
+        my_last_online_ts = now - (BOOTSTRAP_AFTER_OFFLINE_SECS - BOOTSTRAP_FIRST_WAIT_SECS);
     }
+}
+
+/*
+ * "now" is the current time in seconds, see timestamp_now().
+ *
+ * return: true if the proxy is offline, and the last bootstrap (or the last time it was online)
+ *         is more than BOOTSTRAP_AFTER_OFFLINE_SECS seconds ago
+ */
+static bool offline_bootstrap_is_due(uint32_t now)
+{
+    if (my_connection_status != TOX_CONNECTION_NONE)
+    {
+        return false;
+    }
+
+    return ((my_last_online_ts + BOOTSTRAP_AFTER_OFFLINE_SECS) < now);
 }
 
 void killSwitch() __attribute__((noreturn));
@@ -3403,18 +3423,12 @@ static void run_main_loop(Tox *tox)
         loop_counter++;
 
         // check if we are offline for a while
-        // TODO: my_last_online_ts is in seconds, so "* 1000" makes this wait much longer than
-        //       BOOTSTRAP_AFTER_OFFLINE_SECS seconds. on_offline() does the same. check if that is wanted
-        if (my_connection_status == TOX_CONNECTION_NONE)
+        if (offline_bootstrap_is_due(timestamp_now()))
         {
-            if ((my_last_online_ts + (BOOTSTRAP_AFTER_OFFLINE_SECS * 1000)) < timestamp_now())
-            {
-                // then bootstap again
-                dbg(LOGLEVEL_INFO, "Tox NOT online, bootstrapping again ...");
-                bootstrap(tox);
-                // reset timestamp, that we do not bootstrap on every tox_iterate() loop
-                my_last_online_ts = timestamp_now();
-            }
+            dbg(LOGLEVEL_INFO, "Tox NOT online, bootstrapping again ...");
+            bootstrap(tox);
+            // reset timestamp, that we do not bootstrap on every tox_iterate() loop
+            my_last_online_ts = timestamp_now();
         }
 
         check_sync_timeout(tox);
