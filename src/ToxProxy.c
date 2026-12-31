@@ -92,34 +92,6 @@ extern "C" {
 # define UNUSED(x) x
 #endif
 
-// -------- bin2upper_case_hex (the out "_B2UH_buf" will have a NULL terminator at the end) --------
-#define TO_UPPER_HEX_CHAR(val) ((val) < 10 ? (val) + '0' : (val) - 10 + 'A')
-#define TO_UPPER_HEX_STRING(buffer, hex_buffer, size) do { \
-    for (int32_t i = 0; i < (int32_t)size; i++) { \
-        hex_buffer[2*i] = TO_UPPER_HEX_CHAR((buffer[i] >> 4) & 0xF); \
-        hex_buffer[2*i + 1] = TO_UPPER_HEX_CHAR(buffer[i] & 0xF); \
-    } \
-} while(0)
-//
-//
-// HINT: buffer -> const char* input buffer with bytes
-//       size   -> length in bytes of the input buffer WITHOUT NULL terminator
-//
-#define B2UH(buffer, size, _B2UH_buf) do { \
-    TO_UPPER_HEX_STRING(buffer, _B2UH_buf, size); \
-    _B2UH_buf[2*size] = '\0'; \
-} while(0)
-// -------- bin2upper_case_hex (the out buffer will have a NULL terminator at the end) --------
-
-// -------- create a csorma uppercase hex string from bytebuffer statically allocated --------
-#define ASSIGN_B2UH_CSB(assign_var, bytebuf, bytebuf_len) do { \
-    char x_uhex[2*bytebuf_len + 1]; \
-    B2UH(bytebuf, bytebuf_len, x_uhex); \
-    assign_var = csb(x_uhex); \
-} while(0)
-// -------- create a csorma uppercase hex string from bytebuffer statically allocated --------
-
-
 static char *NOTIFICATION__device_token = NULL;
 static const char *NOTIFICATION_GOTIFY_UP_PREFIX = "https://";
 static const char *LOV_KEY_PUSHTOKEN = "PUSHTOKEN";
@@ -783,6 +755,26 @@ void bin2upHex(const uint8_t *bin, uint32_t bin_size, char *hex, uint32_t hex_si
     {
         hex[i] = (char)toupper((unsigned char)hex[i]);
     }
+}
+
+/*
+ * Create a database string with the uppercase hex text of some bytes.
+ *
+ * return: the new string, or NULL if there is not enough memory
+ */
+static csorma_s *bin_to_hex_csb(const uint8_t *bin, size_t bin_size)
+{
+    const size_t hex_size = (bin_size * 2) + 1;
+    char *hex = calloc(1, hex_size);
+    if (hex == NULL)
+    {
+        return NULL;
+    }
+
+    bin2upHex(bin, (uint32_t)bin_size, hex, (uint32_t)hex_size);
+    csorma_s *result = csb(hex);
+    free(hex);
+    return result;
 }
 
 /*
@@ -1757,9 +1749,9 @@ void friend_read_receipt_message_v2_cb(Tox *tox, uint32_t friend_number, uint32_
     dbg(LOGLEVEL_DEBUG, "friend_read_receipt_message_v2_cb:public_key_hex=%s", public_key_hex);
     gm->pubkey = csb(public_key_hex);
     // -------
-    ASSIGN_B2UH_CSB(gm->datahex, raw_message_data, raw_message_len);
+    gm->datahex = bin_to_hex_csb(raw_message_data, raw_message_len);
     // -------
-    ASSIGN_B2UH_CSB(gm->wrappeddatahex, raw_message2, rawMsgSize2);
+    gm->wrappeddatahex = bin_to_hex_csb(raw_message2, rawMsgSize2);
     // -------
     gm->timstamp_recv = (uint32_t)get_unix_time();
     // -------
@@ -1882,9 +1874,9 @@ void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_m
             dbg(LOGLEVEL_DEBUG, "friend_message_v2_cb:public_key_hex=%s", public_key_hex);
             gm->pubkey = csb(public_key_hex);
             // -------
-            ASSIGN_B2UH_CSB(gm->datahex, raw_message, raw_message_len);
+            gm->datahex = bin_to_hex_csb(raw_message, raw_message_len);
             // -------
-            ASSIGN_B2UH_CSB(gm->wrappeddatahex, raw_message2, rawMsgSize2);
+            gm->wrappeddatahex = bin_to_hex_csb(raw_message2, rawMsgSize2);
             // -------
             gm->timstamp_recv = (uint32_t)get_unix_time();
             // -------
@@ -1997,8 +1989,8 @@ void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_
 
         Message *gm = orma_new_Message(o->db);
         gm->pubkey = csb(public_key_hex);
-        ASSIGN_B2UH_CSB(gm->datahex, raw_message, raw_message_len);
-        ASSIGN_B2UH_CSB(gm->wrappeddatahex, wrapped_message, wrapped_len);
+        gm->datahex = bin_to_hex_csb(raw_message, raw_message_len);
+        gm->wrappeddatahex = bin_to_hex_csb(wrapped_message, wrapped_len);
         gm->timstamp_recv = (uint32_t)get_unix_time();
         gm->mtype = TOX_FILE_KIND_MESSAGEV2_ALTER;
         gm->message_hashid = csb(msg_id_str);
@@ -2485,14 +2477,14 @@ static void group_message_callback(Tox *tox, uint32_t groupnumber, uint32_t peer
 
 
             // -------
-            ASSIGN_B2UH_CSB(gm->groupid, group_id_buffer, TOX_GROUP_CHAT_ID_SIZE);
+            gm->groupid = bin_to_hex_csb(group_id_buffer, TOX_GROUP_CHAT_ID_SIZE);
             // -------
             dbg(LOGLEVEL_DEBUG, "writeConferenceMessageGr:public_key_hex=%s", public_key_hex);
             gm->peerpubkey = csb(public_key_hex);
             // -------
-            ASSIGN_B2UH_CSB(gm->datahex, message, length);
+            gm->datahex = bin_to_hex_csb(message, length);
             // -------
-            ASSIGN_B2UH_CSB(gm->wrappeddatahex, raw_message2, rawMsgSize2);
+            gm->wrappeddatahex = bin_to_hex_csb(raw_message2, rawMsgSize2);
             // -------
             gm->message_id = message_id;
             // -------
@@ -3100,11 +3092,11 @@ int main(int argc, char *argv[])
     tox_address_hex_size = tox_address_size() * 2 + 1;
     tox_address_hex_size_without_null_termin = tox_address_size() * 2;
 
-    uint8_t tox_id_bin[tox_address_size()];
+    uint8_t tox_id_bin[TOX_ADDRESS_SIZE];
     tox_self_get_address(tox, tox_id_bin);
 
-    char toxid_hbuf[2*tox_address_size() + 1];
-    B2UH(tox_id_bin, tox_address_size(), toxid_hbuf);
+    char toxid_hbuf[(TOX_ADDRESS_SIZE * 2) + 1];
+    bin2upHex(tox_id_bin, sizeof(tox_id_bin), toxid_hbuf, sizeof(toxid_hbuf));
 
 
     // HINT: delete any entries with other toxid in the database -----------
