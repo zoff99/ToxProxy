@@ -1024,60 +1024,81 @@ void shuffle(int *array, size_t n)
 #endif
 }
 
+/*
+ * return: the name of a bootstrap error code, for the log
+ */
+static const char *bootstrap_error_name(TOX_ERR_BOOTSTRAP error)
+{
+    switch (error)
+    {
+        case TOX_ERR_BOOTSTRAP_OK:
+            return "TOX_ERR_BOOTSTRAP_OK";
+
+        case TOX_ERR_BOOTSTRAP_NULL:
+            return "TOX_ERR_BOOTSTRAP_NULL";
+
+        case TOX_ERR_BOOTSTRAP_BAD_HOST:
+            return "TOX_ERR_BOOTSTRAP_BAD_HOST";
+
+        case TOX_ERR_BOOTSTRAP_BAD_PORT:
+            return "TOX_ERR_BOOTSTRAP_BAD_PORT";
+
+        default:
+            return "unknown error";
+    }
+}
+
+/*
+ * Connect to the given nodes, in random order.
+ * With add_as_tcp_relay == 1 the nodes are also used as TCP relays.
+ */
 void bootstap_nodes(Tox *tox, DHT_node nodes[], int number_of_nodes, int add_as_tcp_relay)
 {
-    int random_order_nodenums[number_of_nodes];
-
-    for (size_t j = 0; (int)j < (int)number_of_nodes; j++) {
-        random_order_nodenums[j] = (int)j;
+    if (number_of_nodes < 1)
+    {
+        return;
     }
 
-    shuffle(random_order_nodenums, number_of_nodes);
+    int *random_order_nodenums = calloc((size_t)number_of_nodes, sizeof(int));
+    if (random_order_nodenums == NULL)
+    {
+        return;
+    }
 
-    for (size_t j = 0; (int)j < (int)number_of_nodes; j++) {
-        size_t i = (size_t)random_order_nodenums[j];
-        bool res = sodium_hex2bin(nodes[i].key_bin, sizeof(nodes[i].key_bin),
-                                  nodes[i].key_hex, sizeof(nodes[i].key_hex) - 1, NULL, NULL, NULL);
-        dbg(LOGLEVEL_DEBUG, "bootstap_nodes - sodium_hex2bin:res=%d", res);
+    for (int j = 0; j < number_of_nodes; j++)
+    {
+        random_order_nodenums[j] = j;
+    }
 
-        TOX_ERR_BOOTSTRAP error;
-        res = tox_bootstrap(tox, nodes[i].ip, nodes[i].port, nodes[i].key_bin, &error);
+    shuffle(random_order_nodenums, (size_t)number_of_nodes);
 
-        if (res != true) {
-            if (error == TOX_ERR_BOOTSTRAP_OK) {
-              dbg(LOGLEVEL_DEBUG, "bootstrap:%s %d [FALSE]res=TOX_ERR_BOOTSTRAP_OK", nodes[i].ip, nodes[i].port);
-            } else if (error == TOX_ERR_BOOTSTRAP_NULL) {
-              dbg(LOGLEVEL_DEBUG, "bootstrap:%s %d [FALSE]res=TOX_ERR_BOOTSTRAP_NULL", nodes[i].ip, nodes[i].port);
-            } else if (error == TOX_ERR_BOOTSTRAP_BAD_HOST) {
-              dbg(LOGLEVEL_DEBUG, "bootstrap:%s %d [FALSE]res=TOX_ERR_BOOTSTRAP_BAD_HOST", nodes[i].ip, nodes[i].port);
-            } else if (error == TOX_ERR_BOOTSTRAP_BAD_PORT) {
-              dbg(LOGLEVEL_DEBUG, "bootstrap:%s %d [FALSE]res=TOX_ERR_BOOTSTRAP_BAD_PORT", nodes[i].ip, nodes[i].port);
-            }
-        } else {
-          dbg(LOGLEVEL_DEBUG, "bootstrap:%s %d [TRUE] res=%d", nodes[i].ip, nodes[i].port, res);
+    for (int j = 0; j < number_of_nodes; j++)
+    {
+        DHT_node *node = &nodes[random_order_nodenums[j]];
+
+        if (!hex_to_bin(node->key_hex, strlen(node->key_hex), node->key_bin, sizeof(node->key_bin)))
+        {
+            dbg(LOGLEVEL_WARN, "bootstrap:%s %d has no valid public key, node is not used", node->ip, node->port);
+            continue;
         }
 
-        if (add_as_tcp_relay == 1) {
-            TOX_ERR_BOOTSTRAP error;
-            res = tox_add_tcp_relay(tox, nodes[i].ip, nodes[i].port, nodes[i].key_bin, &error); // use also as TCP relay
+        TOX_ERR_BOOTSTRAP error = TOX_ERR_BOOTSTRAP_OK;
+        bool res = tox_bootstrap(tox, node->ip, node->port, node->key_bin, &error);
+        dbg(LOGLEVEL_DEBUG, "bootstrap:%s %d res=%d error=%s", node->ip, node->port, (int)res, bootstrap_error_name(error));
 
-            if (res != true) {
-                if (error == TOX_ERR_BOOTSTRAP_OK) {
-                  dbg(LOGLEVEL_DEBUG, "add_tcp_relay:%s %d [FALSE] res=TOX_ERR_BOOTSTRAP_OK", nodes[i].ip, nodes[i].port);
-                } else if (error == TOX_ERR_BOOTSTRAP_NULL) {
-                  dbg(LOGLEVEL_DEBUG, "add_tcp_relay:%s %d [FALSE] res=TOX_ERR_BOOTSTRAP_NULL", nodes[i].ip, nodes[i].port);
-                } else if (error == TOX_ERR_BOOTSTRAP_BAD_HOST) {
-                  dbg(LOGLEVEL_DEBUG, "add_tcp_relay:%s %d [FALSE] res=TOX_ERR_BOOTSTRAP_BAD_HOST", nodes[i].ip, nodes[i].port);
-                } else if (error == TOX_ERR_BOOTSTRAP_BAD_PORT) {
-                  dbg(LOGLEVEL_DEBUG, "add_tcp_relay:%s %d [FALSE] res=TOX_ERR_BOOTSTRAP_BAD_PORT", nodes[i].ip, nodes[i].port);
-                }
-            } else {
-              dbg(LOGLEVEL_DEBUG, "add_tcp_relay:%s %d [TRUE] res=%d", nodes[i].ip, nodes[i].port, res);
-            }
-        } else {
+        if (add_as_tcp_relay == 1)
+        {
+            error = TOX_ERR_BOOTSTRAP_OK;
+            res = tox_add_tcp_relay(tox, node->ip, node->port, node->key_bin, &error); // use also as TCP relay
+            dbg(LOGLEVEL_DEBUG, "add_tcp_relay:%s %d res=%d error=%s", node->ip, node->port, (int)res, bootstrap_error_name(error));
+        }
+        else
+        {
             dbg(LOGLEVEL_DEBUG, "Not adding any TCP relays");
         }
     }
+
+    free(random_order_nodenums);
 }
 
 void bootstrap(Tox *tox)
