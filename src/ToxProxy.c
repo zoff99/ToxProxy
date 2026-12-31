@@ -1661,6 +1661,7 @@ void conference_invite_cb(Tox *tox, uint32_t friend_number, TOX_CONFERENCE_TYPE 
         if (f_name)
         {
             dbg(LOGLEVEL_DEBUG, "received conference invite from somebody who's not master!:fnum=%d:fname=%s", friend_number, (char *)f_name);
+            free(f_name);
         }
         else
         {
