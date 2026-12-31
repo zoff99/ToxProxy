@@ -2957,6 +2957,38 @@ void check_sync_timeout(Tox *tox)
 
 
 
+/*
+ * Write the capabilities of this toxcore version into the log: first the number, then the name of each set bit.
+ */
+static void log_capabilities(void)
+{
+    // HINT: the position in this list is the bit number. see TOX_CAPABILITY_* in toxcore_amalgamation_no_toxav.c
+    const char *capability_names[] =
+    {
+        "CAPABILITIES",
+        "MSGV2",
+        "TOXAV_H264",
+        "MSGV3",
+        "FTV2",
+        "TOXAV_H265",
+        "FTV2A",
+        "MSGV2_CORRECT",
+    };
+    const size_t num_names = sizeof(capability_names) / sizeof(capability_names[0]);
+
+    const uint64_t capabilities = tox_self_get_capabilities();
+    dbg(LOGLEVEL_INFO, "toxcore capabilities: %llu (0x%llx)", (unsigned long long)capabilities, (unsigned long long)capabilities);
+
+    for (size_t bit = 0; bit < 64; bit++)
+    {
+        if (((capabilities >> bit) & 1) == 1)
+        {
+            const char *name = (bit < num_names) ? capability_names[bit] : "unknown";
+            dbg(LOGLEVEL_INFO, "toxcore capability: bit %d %s", (int)bit, name);
+        }
+    }
+}
+
 int main(int argc, char *argv[])
 {
     check_current_directory_writeable();
@@ -2972,6 +3004,7 @@ int main(int argc, char *argv[])
     dbg(LOGLEVEL_INFO, "ToxProxy version: %s", global_version_string);
     dbg(LOGLEVEL_INFO, "libsodium version: %s", sodium_version_string());
     dbg(LOGLEVEL_INFO, "toxcore version: v%d.%d.%d", (int)tox_version_major(), (int)tox_version_minor(), (int)tox_version_patch());
+    log_capabilities();
 
 #if NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH
     dbg(LOGLEVEL_INFO, "libcurl version: %s", curl_version());
