@@ -1337,21 +1337,42 @@ void read_token_from_db()
     orma_free_LovList(pl);
 }
 
-static void get_master_pubkey_hex(char *public_key_hex)
+/*
+ * Copy the public key of the master (as hex string) from the database into "public_key_hex".
+ * "public_key_hex" stays an empty string if there is no master yet, or if the key does not fit.
+ */
+static void get_master_pubkey_hex(char *public_key_hex, size_t public_key_hex_size)
 {
-    if (!public_key_hex)
+    if ((public_key_hex == NULL) || (public_key_hex_size < 1))
     {
         return;
     }
+    public_key_hex[0] = '\0';
+
     Self *s = orma_selectFromSelf(o->db);
-    SelfList *sl = s->toList(s);
-    Self **pd = sl->l;
-    for(int i=0;i<sl->items;i++)
+    if (s == NULL)
     {
-        const char* mpk = (const char*)(*pd)->master_pubkey->s;
-        if ((mpk != NULL) && (strlen(mpk) > 1))
+        return;
+    }
+
+    SelfList *sl = s->toList(s);
+    if (sl == NULL)
+    {
+        return;
+    }
+
+    // HINT: there is only 1 row in the Self table
+    if (sl->items > 0)
+    {
+        const csorma_s *master_pubkey = sl->l[0]->master_pubkey;
+        if ((master_pubkey != NULL) && (master_pubkey->s != NULL))
         {
-            memcpy(public_key_hex, (*pd)->master_pubkey->s, strlen(mpk));
+            const size_t len = strlen((const char *)master_pubkey->s);
+            if ((len > 1) && (len < public_key_hex_size))
+            {
+                memcpy(public_key_hex, master_pubkey->s, len);
+                public_key_hex[len] = '\0';
+            }
         }
     }
     orma_free_SelfList(sl);
@@ -1404,7 +1425,7 @@ static int64_t get_master_friend_num(const Tox *tox)
 
     char master_public_key_hex[TOX_PUBLIC_KEY_SIZE * 2 + 1];
     CLEAR(master_public_key_hex);
-    get_master_pubkey_hex(master_public_key_hex);
+    get_master_pubkey_hex(master_public_key_hex, sizeof(master_public_key_hex));
 
     uint8_t master_public_key_bin[TOX_PUBLIC_KEY_SIZE];
     if (!hex_to_bin(master_public_key_hex, strlen(master_public_key_hex), master_public_key_bin, sizeof(master_public_key_bin)))
