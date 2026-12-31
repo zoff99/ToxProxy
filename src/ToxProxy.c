@@ -197,7 +197,6 @@ const char *dbfilename = "toxproxy.db";
 
 
 const char *empty_log_message = "empty log message received!";
-const char *msgsDir = "./messages";
 
 const char *my_owm_name = "ToxProxy";
 
@@ -227,9 +226,6 @@ time_t g_last_received_time = 0;
 #define TWO_HOURS_IN_MILLIS (2 * 3600 * 1000) // 2 hours in millis
 
 #define MAX_READ_FILE_SIZE (100 * 1024 * 1024) // never read files larger than 100 MiB into memory
-
-#define MAX_FILES_IN_ONE_MESSAGE_DIR 2000 // limit MSG files per directory
-#define MAX_ANSWER_FILES_IN_ONE_MESSAGE_DIR 2000 // limit ACK files per directory
 
 uint32_t tox_public_key_hex_size = 0; //initialized in main
 uint32_t tox_public_key_hex_size_without_null_termin = 0; //initialized in main
@@ -798,23 +794,6 @@ int hex_string_to_bin(const char *hex_string, size_t hex_len, char *output, size
     }
 
     return 0;
-}
-
-unsigned int char_to_int(char c)
-{
-    if (c >= '0' && c <= '9') {
-        return (uint8_t)c - '0';
-    }
-
-    if (c >= 'A' && c <= 'F') {
-        return 10 + (uint8_t)c - 'A';
-    }
-
-    if (c >= 'a' && c <= 'f') {
-        return 10 + (uint8_t)c - 'a';
-    }
-
-    return -1;
 }
 
 /*
@@ -1531,37 +1510,6 @@ void friend_message_cb(Tox *tox, uint32_t friend_number, TOX_MESSAGE_TYPE UNUSED
     // check for msgV3 -------------------
 }
 
-//
-// cut message at 999 chars length !!
-//
-void send_text_message_to_friend(Tox *tox, uint32_t friend_number, const char *fmt, ...)
-{
-    dbg(LOGLEVEL_DEBUG, "sending message to friend %d", friend_number);
-    const int max_msg_len = 1000;
-    char msg2[max_msg_len];
-    CLEAR(msg2);
-    size_t length = 0;
-
-    if (fmt == NULL) {
-        dbg(LOGLEVEL_WARN, "send_text_message_to_friend:no message to send");
-        return;
-    }
-
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(msg2, (max_msg_len - 1), fmt, ap);
-    va_end(ap);
-    length = (size_t) strlen(msg2);
-#ifdef TOX_HAVE_TOXUTIL
-    uint32_t ts_sec = (uint32_t) get_unix_time();
-    tox_util_friend_send_message_v2(tox, friend_number, TOX_MESSAGE_TYPE_NORMAL, ts_sec, (const uint8_t *) msg2, length,
-                                    NULL, NULL, NULL, NULL);
-#else
-    // old message format, not support by this proxy!
-    tox_friend_send_message(tox, friend_number, TOX_MESSAGE_TYPE_NORMAL, (uint8_t *)msg2, length, NULL);
-#endif
-}
-
 void friendlist_onConnectionChange(Tox *tox, uint32_t friend_number, TOX_CONNECTION connection_status, void *UNUSED(user_data))
 {
 
@@ -1812,7 +1760,7 @@ void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_m
                       ) {
                 killSwitch();
             } else {
-                // send_text_message_to_friend(tox, friend_number, "Sorry, but this command has not been understood, please check the implementation or contact the developer.");
+                // unknown command from the master. it is ignored
             }
         } else {
             // nicht vom master, also wohl ein freund vom master.
