@@ -3068,6 +3068,64 @@ static void log_capabilities(void)
     }
 }
 
+static void close_logfile(void)
+{
+    if (logfile)
+    {
+        fclose(logfile);
+        logfile = NULL;
+    }
+}
+
+/*
+ * Read the command line options. The program is stopped here for --help, --version and wrong options.
+ */
+static void parse_command_line(int argc, char *argv[])
+{
+    use_tor = 0;
+    int opt;
+    const char     *short_opt = "T";
+    struct option   long_opt[] =
+    {
+        {"help",          no_argument,       NULL, 'h'},
+        {"version",       no_argument,       NULL, 'v'},
+        {NULL,            0,                 NULL,  0 }
+    };
+
+    while ((opt = getopt_long(argc, argv, short_opt, long_opt, NULL)) != -1)
+    {
+        switch (opt)
+        {
+            case 0:        /* long options toggles */
+                break;
+
+            case 'T':
+                use_tor = 1;
+                break;
+
+            case 'v':
+                printf("ToxProxy version: %s\n", global_version_string);
+                close_logfile();
+                exit(0);
+
+            case 'h':
+                printf("Usage: %s [OPTIONS]\n", argv[0]);
+                printf("  -T,                                  use TOR as Relay\n");
+                printf("  -v, --version                        show version\n");
+                printf("  -h, --help                           print this help and exit\n");
+                printf("\n");
+                close_logfile();
+                exit(0);
+
+            default:
+                // HINT: getopt_long() has already printed what is wrong with the option
+                fprintf(stderr, "Try `%s --help' for more information.\n", argv[0]);
+                close_logfile();
+                exit(-2);
+        }
+    }
+}
+
 int main(int argc, char *argv[])
 {
     check_current_directory_writeable();
@@ -3102,80 +3160,7 @@ int main(int argc, char *argv[])
     // Initialize Middleware
     g_mid_state = mid_new(NULL, NULL, 0);
 
-    use_tor = 0;
-    int opt;
-    const char     *short_opt = "T";
-    struct option   long_opt[] =
-    {
-        {"help",          no_argument,       NULL, 'h'},
-        {"version",       no_argument,       NULL, 'v'},
-        {NULL,            0,                 NULL,  0 }
-    };
-
-
-    while ((opt = getopt_long(argc, argv, short_opt, long_opt, NULL)) != -1)
-    {
-        switch (opt)
-        {
-            case -1:       /* no more arguments */
-            case 0:        /* long options toggles */
-                break;
-
-            case 'T':
-                use_tor = 1;
-                break;
-
-            case 'v':
-                printf("ToxProxy version: %s\n", global_version_string);
-
-                if (logfile)
-                {
-                    fclose(logfile);
-                    logfile = NULL;
-                }
-
-                return (0);
-
-            case 'h':
-                printf("Usage: %s [OPTIONS]\n", argv[0]);
-                printf("  -T,                                  use TOR as Relay\n");
-                printf("  -v, --version                        show version\n");
-                printf("  -h, --help                           print this help and exit\n");
-                printf("\n");
-
-                if (logfile)
-                {
-                    fclose(logfile);
-                    logfile = NULL;
-                }
-
-                return (0);
-
-            case ':':
-            case '?':
-                fprintf(stderr, "Try `%s --help' for more information.\n", argv[0]);
-
-                if (logfile)
-                {
-                    fclose(logfile);
-                    logfile = NULL;
-                }
-
-                return (-2);
-
-            default:
-                fprintf(stderr, "%s: invalid option -- %c\n", argv[0], opt);
-                fprintf(stderr, "Try `%s --help' for more information.\n", argv[0]);
-
-                if (logfile)
-                {
-                    fclose(logfile);
-                    logfile = NULL;
-                }
-
-                return (-2);
-        }
-    }
+    parse_command_line(argc, argv);
 
     default_group_timestamp_in_db();
     default_friends_timestamp_in_db();
@@ -3531,10 +3516,7 @@ int main(int argc, char *argv[])
     mid_free(g_mid_state);
     shutdown_db();
 
-    if (logfile) {
-        fclose(logfile);
-        logfile = NULL;
-    }
+    close_logfile();
 
     // HINT: for gprof you need an "exit()" call
     exit(0);
