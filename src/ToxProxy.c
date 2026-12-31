@@ -92,15 +92,6 @@ extern "C" {
 # define UNUSED(x) x
 #endif
 
-#ifdef UNUSED_FUNCTION
-#elif defined(__GNUC__) || defined(__clang__)
-# define UNUSED_FUNCTION(x) __attribute__((__unused__)) x
-#elif defined(__LCLINT__)
-# define UNUSED_FUNCTION(x) /*@unused@*/ x
-#else
-# define UNUSED_FUNCTION(x) x
-#endif
-
 // -------- bin2upper_case_hex (the out "_B2UH_buf" will have a NULL terminator at the end) --------
 #define TO_UPPER_HEX_CHAR(val) ((val) < 10 ? (val) + '0' : (val) - 10 + 'A')
 #define TO_UPPER_HEX_STRING(buffer, hex_buffer, size) do { \
@@ -1435,99 +1426,6 @@ static void check_if_master_is_friend_zero(const Tox *tox)
     }
 }
 
-static void UNUSED_FUNCTION(leave_old_groups)(Tox *tox)
-{
-    Group *p = orma_selectFromGroup(o->db);
-    GroupList *pl = p->last_update_timestampLt(p, ((int64_t)timestamp_now() - (STALE_TIME_SECS)))->orderBygroupidAsc(p)->toList(p);
-    dbg(LOGLEVEL_INFO, "leave_old_groups: pl->items=%lld", (long long)pl->items);
-    Group **pd = pl->l;
-    for(int i=0;i<pl->items;i++)
-    {
-        uint8_t public_key_bin[tox_public_key_size()];
-        H2B((*pd)->groupid->s, public_key_bin);
-
-        Tox_Err_Group_State_Queries err1;
-        uint32_t group_number = tox_group_by_chat_id(tox, public_key_bin, &err1);
-
-        dbg(LOGLEVEL_INFO, "trying to leave old group: %s res=%d gnum=%d", (*pd)->groupid->s, (int)err1, (int)group_number);
-
-        if ((err1 == TOX_ERR_GROUP_STATE_QUERIES_OK) && (group_number != UINT32_MAX))
-        {
-            // leave old group
-            mid_announce_leave(g_mid_state, tox, group_number);
-            tox_group_leave(tox, group_number, (const uint8_t *)"", 0, NULL);
-            mid_on_group_delete(g_mid_state, tox, group_number);
-            dbg(LOGLEVEL_INFO, "leave old group: %s", (*pd)->groupid->s);
-            updateToxSavedata(tox);
-        }
-        pd++;
-    }
-    orma_free_GroupList(pl);
-
-    {
-        Group *p = orma_deleteFromGroup(o->db);
-        int64_t affected_rows2 = p->last_update_timestampLt(p, ((int64_t)timestamp_now() - (STALE_TIME_SECS)))->execute(p);
-        dbg(LOGLEVEL_INFO, "deleted groups (affected rows): %d", (int)affected_rows2);
-    }
-}
-
-
-static void UNUSED_FUNCTION(leave_old_friends)(Tox *tox)
-{
-    char master_public_key_hex[tox_public_key_size()*2 + 1];
-    memset(master_public_key_hex, 0, tox_public_key_size()*2 + 1);
-    get_master_pubkey_hex(master_public_key_hex);
-
-    Friend *p = orma_selectFromFriend(o->db);
-    FriendList *pl = NULL;
-    if (strlen(master_public_key_hex) < 1)
-    {
-        pl = p->last_update_timestampLt(p, ((int64_t)timestamp_now() - (STALE_TIME_SECS)))
-           ->orderBypubkeyAsc(p)->toList(p);
-    }
-    else
-    {
-        pl = p->last_update_timestampLt(p, ((int64_t)timestamp_now() - (STALE_TIME_SECS)))
-           ->pubkeyNotEq(p, csb(master_public_key_hex))
-           ->orderBypubkeyAsc(p)->toList(p);
-    }
-
-    dbg(LOGLEVEL_INFO, "leave_old_friends: pl->items=%lld", (long long)pl->items);
-    Friend **pd = pl->l;
-    for(int i=0;i<pl->items;i++)
-    {
-        if ((*pd)->pubkey->s != NULL)
-        {
-            if (!is_master((const char*)(*pd)->pubkey->s))
-            {
-                uint8_t public_key_bin[tox_public_key_size()];
-                H2B((*pd)->pubkey->s, public_key_bin);
-
-                Tox_Err_Friend_By_Public_Key err1;
-                uint32_t friend_number = tox_friend_by_public_key(tox, public_key_bin, &err1);
-
-                if ((err1 == TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK) && (friend_number != UINT32_MAX))
-                {
-                    // leave old friend
-                    tox_friend_delete(tox, friend_number, NULL);
-                    dbg(LOGLEVEL_INFO, "remove old friend: %s", (*pd)->pubkey->s);
-                    updateToxSavedata(tox);
-                    check_if_master_is_friend_zero(tox);
-                }
-
-                if ((*pd)->pubkey->l > 2) // just a sanity check, pubkey hex string should be at least 2 char long
-                {
-                    Friend *f_del = orma_deleteFromFriend(o->db);
-                    int64_t affected_rows2 = f_del->pubkeyEq(f_del, csb((const char *)(*pd)->pubkey->s))->execute(f_del);
-                    dbg(LOGLEVEL_INFO, "deleted friend (affected rows): %d", (int)affected_rows2);
-                }
-            }
-        }
-        pd++;
-    }
-    orma_free_FriendList(pl);
-}
-
 void getGroupIdHex_groupnumber(const Tox *tox, uint32_t group_number, char *hex)
 {
     uint8_t _bin[tox_public_key_size()];
@@ -1673,8 +1571,6 @@ void friendlist_onConnectionChange(Tox *tox, uint32_t friend_number, TOX_CONNECT
         if (connection_status != TOX_CONNECTION_NONE) {
             dbg(LOGLEVEL_INFO, "master is online, send him all cached unsent messages");
             masterIsOnline = true;
-            //** NOT fully working yet **// leave_old_friends(tox);
-            //** NOT fully working yet **// leave_old_groups(tox);
         } else {
             dbg(LOGLEVEL_INFO, "master went offline, don't send him any more messages.");
             masterIsOnline = false;
