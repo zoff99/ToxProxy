@@ -3049,6 +3049,53 @@ static void log_capabilities(void)
     }
 }
 
+/*
+ * Tell tox which function to call for which event.
+ */
+static void register_tox_callbacks(Tox *tox)
+{
+    tox_callback_friend_request(tox, friend_request_cb);
+    tox_callback_friend_message(tox, friend_message_cb);
+
+#ifdef TOX_HAVE_TOXUTIL
+    dbg(LOGLEVEL_INFO, "using toxutil");
+    tox_utils_callback_self_connection_status(tox, self_connection_status_cb);
+    tox_callback_self_connection_status(tox, tox_utils_self_connection_status_cb);
+    tox_utils_callback_friend_connection_status(tox, friendlist_onConnectionChange);
+    tox_callback_friend_connection_status(tox, tox_utils_friend_connection_status_cb);
+    tox_utils_callback_friend_lossless_packet(tox, friend_lossless_packet_cb);
+    tox_callback_friend_lossless_packet(tox, tox_utils_friend_lossless_packet_cb);
+    // tox_utils_callback_file_recv_control(tox, on_file_control);
+    tox_callback_file_recv_control(tox, tox_utils_file_recv_control_cb);
+    // tox_utils_callback_file_chunk_request(tox, on_file_chunk_request);
+    tox_callback_file_chunk_request(tox, tox_utils_file_chunk_request_cb);
+    // tox_utils_callback_file_recv(tox, on_file_recv);
+    tox_callback_file_recv(tox, tox_utils_file_recv_cb);
+    // tox_utils_callback_file_recv_chunk(tox, on_file_recv_chunk);
+    tox_callback_file_recv_chunk(tox, tox_utils_file_recv_chunk_cb);
+    tox_utils_callback_friend_message_v2(tox, friend_message_v2_cb);
+    tox_utils_callback_friend_correct_message_v2(tox, friend_correct_message_v2_cb);
+    tox_utils_callback_friend_read_receipt_message_v2(tox, friend_read_receipt_message_v2_cb);
+    tox_utils_callback_friend_sync_message_v2(tox, friend_sync_message_v2_cb);
+    tox_callback_conference_invite(tox, conference_invite_cb);
+    tox_callback_conference_message(tox, conference_message_cb);
+    tox_callback_conference_peer_list_changed(tox, conference_peer_list_changed_cb);
+#else
+    dbg(LOGLEVEL_ERROR, "NOT using toxutil");
+    tox_callback_self_connection_status(tox, self_connection_status_cb);
+    tox_callback_friend_connection_status(tox, friendlist_onConnectionChange);
+#endif
+
+    tox_callback_group_message(tox, group_message_callback);
+    tox_callback_group_invite(tox, group_invite_cb);
+    tox_callback_group_peer_join(tox, group_peer_join_cb);
+    tox_callback_group_peer_exit(tox, group_peer_exit_cb);
+    tox_callback_group_self_join(tox, group_self_join_cb);
+    tox_callback_group_join_fail(tox, group_join_fail_cb);
+    tox_callback_group_custom_packet(tox, group_custom_packet_cb);
+    tox_callback_group_moderation(tox, group_moderation_cb);
+}
+
 // HINT: true while the notification thread runs. only the main thread uses this
 static bool notification_thread_is_running = false;
 
@@ -3310,46 +3357,7 @@ int main(int argc, char *argv[])
     dbg(LOGLEVEL_INFO, "num_groups=%d", (int)num_groups);
 
 
-    tox_callback_friend_request(tox, friend_request_cb);
-    tox_callback_friend_message(tox, friend_message_cb);
-
-#ifdef TOX_HAVE_TOXUTIL
-    dbg(LOGLEVEL_INFO, "using toxutil");
-    tox_utils_callback_self_connection_status(tox, self_connection_status_cb);
-    tox_callback_self_connection_status(tox, tox_utils_self_connection_status_cb);
-    tox_utils_callback_friend_connection_status(tox, friendlist_onConnectionChange);
-    tox_callback_friend_connection_status(tox, tox_utils_friend_connection_status_cb);
-    tox_utils_callback_friend_lossless_packet(tox, friend_lossless_packet_cb);
-    tox_callback_friend_lossless_packet(tox, tox_utils_friend_lossless_packet_cb);
-    // tox_utils_callback_file_recv_control(tox, on_file_control);
-    tox_callback_file_recv_control(tox, tox_utils_file_recv_control_cb);
-    // tox_utils_callback_file_chunk_request(tox, on_file_chunk_request);
-    tox_callback_file_chunk_request(tox, tox_utils_file_chunk_request_cb);
-    // tox_utils_callback_file_recv(tox, on_file_recv);
-    tox_callback_file_recv(tox, tox_utils_file_recv_cb);
-    // tox_utils_callback_file_recv_chunk(tox, on_file_recv_chunk);
-    tox_callback_file_recv_chunk(tox, tox_utils_file_recv_chunk_cb);
-    tox_utils_callback_friend_message_v2(tox, friend_message_v2_cb);
-    tox_utils_callback_friend_correct_message_v2(tox, friend_correct_message_v2_cb);
-    tox_utils_callback_friend_read_receipt_message_v2(tox, friend_read_receipt_message_v2_cb);
-    tox_utils_callback_friend_sync_message_v2(tox, friend_sync_message_v2_cb);
-    tox_callback_conference_invite(tox, conference_invite_cb);
-    tox_callback_conference_message(tox, conference_message_cb);
-    tox_callback_conference_peer_list_changed(tox, conference_peer_list_changed_cb);
-#else
-    dbg(LOGLEVEL_ERROR, "NOT using toxutil");
-    tox_callback_self_connection_status(tox, self_connection_status_cb);
-    tox_callback_friend_connection_status(tox, friendlist_onConnectionChange);
-#endif
-
-    tox_callback_group_message(tox, group_message_callback);
-    tox_callback_group_invite(tox, group_invite_cb);
-    tox_callback_group_peer_join(tox, group_peer_join_cb);
-    tox_callback_group_peer_exit(tox, group_peer_exit_cb);
-    tox_callback_group_self_join(tox, group_self_join_cb);
-    tox_callback_group_join_fail(tox, group_join_fail_cb);
-    tox_callback_group_custom_packet(tox, group_custom_packet_cb);
-    tox_callback_group_moderation(tox, group_moderation_cb);
+    register_tox_callbacks(tox);
 
     updateToxSavedata(tox);
 
