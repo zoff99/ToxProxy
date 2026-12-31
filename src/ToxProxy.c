@@ -2832,11 +2832,16 @@ void db_process_old_sync_items(Tox *tox)
     Group **pd = pl->l;
     for(int i=0;i<pl->items;i++)
     {
-        uint8_t public_key_bin[tox_public_key_size()];
-        H2B((*pd)->groupid->s, public_key_bin);
+        uint8_t group_id_bin[TOX_GROUP_CHAT_ID_SIZE];
+        if (!hex_to_bin((const char *)(*pd)->groupid->s, (*pd)->groupid->l, group_id_bin, sizeof(group_id_bin)))
+        {
+            // HINT: not a group id, so tox has no such group. the db row is deleted below
+            pd++;
+            continue;
+        }
 
         Tox_Err_Group_State_Queries err1;
-        uint32_t group_number = tox_group_by_chat_id(tox, public_key_bin, &err1);
+        uint32_t group_number = tox_group_by_chat_id(tox, group_id_bin, &err1);
 
         dbg(LOGLEVEL_INFO, "trying to leave old group: %s res=%d gnum=%d", (*pd)->groupid->s, (int)err1, (int)group_number);
 
@@ -2884,21 +2889,23 @@ void db_process_old_sync_items(Tox *tox)
         Friend **pd = pl->l;
         for(int i=0;i<pl->items;i++)
         {
-            uint8_t public_key_bin[tox_public_key_size()];
-            H2B((*pd)->pubkey->s, public_key_bin);
-
-            Tox_Err_Friend_By_Public_Key err1;
-            uint32_t friend_number = tox_friend_by_public_key(tox, public_key_bin, &err1);
-
-            dbg(LOGLEVEL_INFO, "trying to leave old friend: %s res=%d fnum=%d", (*pd)->pubkey->s, (int)err1, (int)friend_number);
-
-            if ((err1 == TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK) && (friend_number != UINT32_MAX))
+            // HINT: if it is not a public key, then tox has no such friend. only the db row is deleted
+            uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
+            if (hex_to_bin((const char *)(*pd)->pubkey->s, (*pd)->pubkey->l, public_key_bin, sizeof(public_key_bin)))
             {
-                // leave old friend
-                tox_friend_delete(tox, friend_number, NULL);
-                dbg(LOGLEVEL_INFO, "leave old friend: %s", (*pd)->pubkey->s);
-                updateToxSavedata(tox);
-                check_if_master_is_friend_zero(tox);
+                Tox_Err_Friend_By_Public_Key err1;
+                uint32_t friend_number = tox_friend_by_public_key(tox, public_key_bin, &err1);
+
+                dbg(LOGLEVEL_INFO, "trying to leave old friend: %s res=%d fnum=%d", (*pd)->pubkey->s, (int)err1, (int)friend_number);
+
+                if ((err1 == TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK) && (friend_number != UINT32_MAX))
+                {
+                    // leave old friend
+                    tox_friend_delete(tox, friend_number, NULL);
+                    dbg(LOGLEVEL_INFO, "leave old friend: %s", (*pd)->pubkey->s);
+                    updateToxSavedata(tox);
+                    check_if_master_is_friend_zero(tox);
+                }
             }
 
             if ((*pd)->pubkey->l > 2) // sanity check, pubkey hex string should be at least 2 char long
