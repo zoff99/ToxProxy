@@ -2400,8 +2400,8 @@ static void *notification_thread_func(void *UNUSED(data))
             }
             else if (result == PUSH_RESULT_BACK_OFF)
             {
+                // HINT: do not sleep here for the 2 hours. the thread has to notice when the program is stopped
                 back_off_base_time = current_time_monotonic_app() + TWO_HOURS_IN_MILLIS;
-                usleep_usec(1000L * (uint64_t)TWO_HOURS_IN_MILLIS); // sleep 2 hours
             }
         }
 
