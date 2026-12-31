@@ -111,22 +111,6 @@ extern "C" {
 } while(0)
 // -------- bin2upper_case_hex (the out buffer will have a NULL terminator at the end) --------
 
-// -------- any_case_hex2bin (the in buffer "hex_str" must have a NULL terminator at the end, the out buffer will NOT be NULL terminated) --------
-// WARNING: !! if you put garbage in you get garbabe out !!
-#define HEX_TO_BYTE_UPPER(hex) ((hex >= 'A' && hex <= 'F') ? (hex - 'A' + 10) : (hex - '0'))
-#define HEX_TO_BYTE_LOWER(hex) ((hex >= 'a' && hex <= 'f') ? (hex - 'a' + 10) : (hex - '0'))
-#define HEX_TO_BYTE_CASE(hex) ((hex >= 'A' && hex <= 'F') ? (HEX_TO_BYTE_UPPER(hex)) : (HEX_TO_BYTE_LOWER(hex)))
-#define H2B(hex_str, _H2B_buf) \
-    do { \
-        int i; \
-        for (i = 0; hex_str[2 * i] && hex_str[2 * i + 1]; ++i) { \
-            _H2B_buf[i] = (HEX_TO_BYTE_CASE(hex_str[2 * i]) << 4) + HEX_TO_BYTE_CASE(hex_str[2 * i + 1]); \
-        } \
-    } while (0)
-// WARNING: !! if you put garbage in you get garbabe out !!
-// -------- any_case_hex2bin (the in buffer "hex_str" must have a NULL terminator at the end, the out buffer will NOT be NULL terminated) --------
-
-
 // -------- create a csorma uppercase hex string from bytebuffer statically allocated --------
 #define ASSIGN_B2UH_CSB(assign_var, bytebuf, bytebuf_len) do { \
     char x_uhex[2*bytebuf_len + 1]; \
@@ -2099,6 +2083,39 @@ void friend_lossless_packet_cb(Tox *tox, uint32_t friend_number, const uint8_t *
     }
 }
 
+/*
+ * Send one saved message to the master (friend number 0).
+ * "wrapped_data_hex" is the wrapped message from the database, as hex string.
+ * "caller" is the name of the calling function, for the log.
+ */
+static void send_sync_msg_to_master(Tox *tox, const csorma_s *wrapped_data_hex, const char *caller)
+{
+    if ((wrapped_data_hex == NULL) || (wrapped_data_hex->s == NULL) || (wrapped_data_hex->l < 2))
+    {
+        return;
+    }
+
+    const size_t raw_message_len = wrapped_data_hex->l / 2;
+    uint8_t *raw_message = calloc(1, raw_message_len);
+    if (raw_message == NULL)
+    {
+        return;
+    }
+
+    if (hex_to_bin((const char *)wrapped_data_hex->s, wrapped_data_hex->l, raw_message, raw_message_len))
+    {
+        TOX_ERR_FRIEND_SEND_MESSAGE error = TOX_ERR_FRIEND_SEND_MESSAGE_OK;
+        bool res = tox_util_friend_send_sync_message_v2(tox, 0, raw_message, raw_message_len, &error);
+        dbg(LOGLEVEL_DEBUG, "%s: send_sync_msg res=%d; error=%d raw_message_len=%d", caller, (int)res, error, (int)raw_message_len);
+    }
+    else
+    {
+        dbg(LOGLEVEL_WARN, "%s: saved message is not valid hex, it is not sent", caller);
+    }
+
+    free(raw_message);
+}
+
 void send_sync_msgs_of_friend__messages(Tox *tox)
 {
     Message *p = orma_selectFromMessage(o->db);
@@ -2118,14 +2135,7 @@ void send_sync_msgs_of_friend__messages(Tox *tox)
             continue;
         }
 
-        uint32_t rawMsgSize2 = ((*pd)->wrappeddatahex->l) / 2;
-        uint8_t raw_message2[rawMsgSize2 + 1];
-        memset(raw_message2, 0, (rawMsgSize2 + 1));
-        H2B((*pd)->wrappeddatahex->s, raw_message2);
-
-        TOX_ERR_FRIEND_SEND_MESSAGE error;
-        bool res2 = tox_util_friend_send_sync_message_v2(tox, 0, raw_message2, rawMsgSize2, &error);
-        dbg(LOGLEVEL_DEBUG, "send_sync_msgs_of_friend__messages: send_sync_msg res=%d; error=%d", (int)res2, error);
+        send_sync_msg_to_master(tox, (*pd)->wrappeddatahex, "send_sync_msgs_of_friend__messages");
 
         pd++;
     }
@@ -2144,14 +2154,7 @@ void send_sync_msgs_of_friend__groupmsgs(Tox *tox)
         {
             ping_push_service_if_master_offline("send_sync_msgs_of_friend__groupmsgs");
         }
-        uint32_t rawMsgSize2 = ((*pd)->wrappeddatahex->l) / 2;
-        uint8_t raw_message2[rawMsgSize2 + 1];
-        memset(raw_message2, 0, (rawMsgSize2 + 1));
-        H2B((*pd)->wrappeddatahex->s, raw_message2);
-
-        TOX_ERR_FRIEND_SEND_MESSAGE error;
-        bool res2 = tox_util_friend_send_sync_message_v2(tox, 0, raw_message2, rawMsgSize2, &error);
-        dbg(LOGLEVEL_DEBUG, "send_sync_msgs_of_friend__groupmsgs: send_sync_msg res=%d; error=%d rawMsgSize2=%d", (int)res2, error, (int)rawMsgSize2);
+        send_sync_msg_to_master(tox, (*pd)->wrappeddatahex, "send_sync_msgs_of_friend__groupmsgs");
 
         pd++;
     }
