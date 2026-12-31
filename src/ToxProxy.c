@@ -703,11 +703,6 @@ size_t xnet_pack_u32(uint8_t *bytes, uint32_t v)
     return p - bytes;
 }
 
-time_t get_unix_time(void)
-{
-    return time(NULL);
-}
-
 void usleep_usec(uint64_t usec)
 {
     struct timespec ts;
@@ -840,7 +835,7 @@ void on_offline()
 
     // if we go offline, immediately bootstrap again. maybe we can go online faster
     // set last online timestamp into the past
-    uint32_t my_last_online_ts_ = (uint32_t)get_unix_time();
+    uint32_t my_last_online_ts_ = timestamp_now();
 
     if (my_last_online_ts_ > (BOOTSTRAP_AFTER_OFFLINE_SECS * 1000)) {
         // give 2 seconds to go online by itself, otherwise we bootstrap again
@@ -1577,7 +1572,7 @@ void friend_message_cb(Tox *tox, uint32_t friend_number, TOX_MESSAGE_TYPE UNUSED
             // ok, its a msgV3 message
             uint8_t *msgV3_hash_buffer_bin = (uint8_t *)(message + pos + 2);
             // send ACK now
-            uint32_t ts_sec = (uint32_t) get_unix_time();
+            uint32_t ts_sec = timestamp_now();
             uint32_t timestamp_unix = ts_sec;
             uint32_t timestamp_unix_buf = 0;
             xnet_pack_u32((uint8_t *)&timestamp_unix_buf, timestamp_unix);
@@ -1770,7 +1765,7 @@ static bool save_message_for_master(const uint8_t *sender_public_key_bin, const 
     gm->pubkey = csb(sender_public_key_hex);
     gm->datahex = bin_to_hex_csb(raw_message, raw_message_len);
     gm->wrappeddatahex = bin_to_hex_csb(wrapped_message, wrapped_len);
-    gm->timstamp_recv = (uint32_t)get_unix_time();
+    gm->timstamp_recv = timestamp_now();
     gm->mtype = mtype;
     gm->message_hashid = csb(msg_id_hex);
     gm->message_sync_hashid = csb(sync_id_hex);
@@ -2509,7 +2504,7 @@ static void group_message_callback(Tox *tox, uint32_t groupnumber, uint32_t peer
     const size_t text_len = GROUP_MSG_PEER_HEX_LEN + HEX_MSG_NUM_LEN_COLON + length;
     const uint32_t raw_message_len = tox_messagev2_size(text_len, TOX_FILE_KIND_MESSAGEV2_SEND, 0);
     const uint32_t wrapped_len = tox_messagev2_size(raw_message_len, TOX_FILE_KIND_MESSAGEV2_SYNC, 0);
-    const uint32_t ts_sec = (uint32_t)get_unix_time();
+    const uint32_t ts_sec = timestamp_now();
 
     // HINT: 1 more byte for the text, because snprintf() adds a NULL byte after the ":"
     uint8_t *text = calloc(1, text_len + 1);
@@ -3503,12 +3498,12 @@ int main(int argc, char *argv[])
         }
 
         if (am_i_online == 0) {
-            if ((my_last_online_ts + (BOOTSTRAP_AFTER_OFFLINE_SECS * 1000)) < (uint32_t)get_unix_time()) {
+            if ((my_last_online_ts + (BOOTSTRAP_AFTER_OFFLINE_SECS * 1000)) < timestamp_now()) {
                 // then bootstap again
                 dbg(LOGLEVEL_INFO, "Tox NOT online, bootstrapping again ...");
                 bootstrap(tox);
                 // reset timestamp, that we do not bootstrap on every tox_iterate() loop
-                my_last_online_ts = (uint32_t)get_unix_time();
+                my_last_online_ts = timestamp_now();
             }
         }
 
