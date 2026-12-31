@@ -403,58 +403,6 @@ jobs:
           cd project/gen/
           ./csorma_test
 
-  test_macos:
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: install deps
-        run:  brew install gdb
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: java-version
-        run: java -version
-
-      - name: generate code
-        run: |
-          javac csorma_generator.java  && java csorma_generator ./project/
-
-      - name: compile binary
-        run: |
-          cd project/gen/
-          ls -al
-          export CFLAGS="-fsanitize=address -fno-omit-frame-pointer"
-          make -j 6 all && make tests
-
-      - name: check binary
-        run: |
-          cd project/gen/
-          ls -al
-          otool -L csorma_example || echo "NO ERR"
-          ls -al csorma_example
-          ls -hal csorma_example
-          otool -L csorma_test || echo "NO ERR"
-          ls -al csorma_test
-          ls -hal csorma_test
-
-      - name: debug
-        run: |
-          cd project/gen/
-          echo "==============="
-          cat -n Message.h
-          echo "==============="
-          cat -n Message.c
-          echo "==============="
-
-      - name: run test
-        run: |
-          cd project/gen/
-          ./csorma_test && ./csorma_example
-
   test_macos15arm:
     runs-on: macos-15
     steps:
