@@ -325,6 +325,30 @@ static bool test_group_invite(void)
     return true;
 }
 
+static bool test_group_invite_only_from_master(void)
+{
+    T_ASSERT_TRUE(start_with_group("Some Name"), "test environment");
+    T_ASSERT_INT_EQ(t_add_friend(0x22), 1, "friend 1 added");
+    uint8_t invite[60];
+    memset(invite, 0x5a, sizeof(invite));
+
+    // HINT: friend 1 is a friend of the master, but not the master. his invite is refused
+    //       before tox even looks at it, so there is no "accept failed" in the log
+    group_invite_cb(t_tox, 1, invite, sizeof(invite), (const uint8_t *)"name", 4, NULL);
+    T_ASSERT_TRUE(t_log_contains("received group invite from somebody who's not master!:fnum=1"), "refused invite is in the log");
+    T_ASSERT_FALSE(t_log_contains("tox_group_invite_accept failed"), "the invite of friend 1 was not given to tox");
+
+    // HINT: the invite of the master is given to tox (and fails there, because these bytes are no real invite)
+    group_invite_cb(t_tox, 0, invite, sizeof(invite), (const uint8_t *)"name", 4, NULL);
+    T_ASSERT_TRUE(t_log_contains("tox_group_invite_accept failed"), "the invite of the master was given to tox");
+
+    T_ASSERT_INT_EQ(tox_group_get_number_groups(t_tox), 1, "no group was joined");
+    T_ASSERT_INT_EQ(t_count_groups(), 0, "no group was added to the database");
+
+    t_env_stop();
+    return true;
+}
+
 static bool test_group_events(void)
 {
     T_ASSERT_TRUE(start_with_group("Some Name"), "test environment");
@@ -377,6 +401,7 @@ int main(void)
     RUN_TEST(test_other_group_name_is_kept);
     RUN_TEST(test_groups_are_put_into_db);
     RUN_TEST(test_group_invite);
+    RUN_TEST(test_group_invite_only_from_master);
     RUN_TEST(test_group_events);
     SUITE_END();
     return test_summary("groups");
