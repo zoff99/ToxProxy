@@ -709,6 +709,21 @@ static void add_friend_to_db(const char *pubkeyhex, const uint32_t len, const bo
     orma_free_Friend(f);
 }
 
+/*
+ * return: true if the friend has a row in the Friend table
+ */
+static bool friend_is_in_db(const char *pubkeyhex, const uint32_t len)
+{
+    Friend *f = orma_selectFromFriend(o->db);
+
+    if (f == NULL)
+    {
+        return false;
+    }
+
+    return (f->pubkeyEq(f, csc(pubkeyhex, len))->count(f) > 0);
+}
+
 static void update_friend_timestamp_in_db(const char *pubkeyhex, const uint32_t len, const uint32_t ts)
 {
     Friend *f = orma_updateFriend(o->db);
@@ -2189,6 +2204,18 @@ static void handle_friend_pubkey_packet(Tox *tox, const uint8_t *data, size_t le
     char public_key_hex[(TOX_PUBLIC_KEY_SIZE * 2) + 1];
     CLEAR(public_key_hex);
     bin2upHex(public_key, TOX_PUBLIC_KEY_SIZE, public_key_hex, sizeof(public_key_hex));
+
+    // HINT: a new friend has no row in the database yet. without a row he could never be
+    //       removed again, when the master does not send him anymore (see remove_old_friends)
+    Tox_Err_Friend_By_Public_Key error = TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK;
+    tox_friend_by_public_key(tox, public_key, &error);
+
+    if ((error == TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK)
+            && (!friend_is_in_db(public_key_hex, tox_public_key_hex_size_without_null_termin)))
+    {
+        add_friend_to_db(public_key_hex, tox_public_key_hex_size_without_null_termin, false);
+    }
+
     update_friend_timestamp_in_db(public_key_hex, tox_public_key_hex_size_without_null_termin, timestamp_now());
     dbg(LOGLEVEL_DEBUG, "added friend of my master (norequest) with pubkey: %s", public_key_hex);
 
