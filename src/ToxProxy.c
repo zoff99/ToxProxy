@@ -235,6 +235,8 @@ time_t g_last_received_time = 0;
 
 #define TWO_HOURS_IN_MILLIS (2 * 3600 * 1000) // 2 hours in millis
 
+#define MAX_READ_FILE_SIZE (100 * 1024 * 1024) // never read files larger than 100 MiB into memory
+
 #define MAX_FILES_IN_ONE_MESSAGE_DIR 2000 // limit MSG files per directory
 #define MAX_ANSWER_FILES_IN_ONE_MESSAGE_DIR 2000 // limit ACK files per directory
 
@@ -279,6 +281,45 @@ bool file_exists(const char *path)
 {
     struct stat s;
     return stat(path, &s) == 0;
+}
+
+/*
+ * Read a whole file into a new buffer. The buffer gets 1 extra zero byte at
+ * the end, so the content of a text file can be used as a C string.
+ *
+ * return: the buffer (the caller has to free it), or NULL on any error
+ */
+static uint8_t *read_whole_file(const char *path, size_t *size_out)
+{
+    FILE *f = fopen(path, "rb");
+    if (f == NULL)
+    {
+        return NULL;
+    }
+
+    long file_size = -1;
+    if (fseek(f, 0, SEEK_END) == 0)
+    {
+        file_size = ftell(f);
+    }
+
+    uint8_t *data = NULL;
+    if ((file_size > 0) && (file_size <= MAX_READ_FILE_SIZE) && (fseek(f, 0, SEEK_SET) == 0))
+    {
+        data = calloc(1, (size_t)file_size + 1);
+        if ((data != NULL) && (fread(data, (size_t)file_size, 1, f) != 1))
+        {
+            free(data);
+            data = NULL;
+        }
+    }
+    fclose(f);
+
+    if (data != NULL)
+    {
+        *size_out = (size_t)file_size;
+    }
+    return data;
 }
 
 static uint32_t timestamp_now()
@@ -926,27 +967,22 @@ Tox *openTox()
     // set our own handler for c-toxcore logging messages!!
     options.log_callback = tox_log_cb__custom;
 
-    FILE *f = fopen(savedata_filename, "rb");
     uint8_t *savedata = NULL;
 
-    if (f) {
-        fseek(f, 0, SEEK_END);
-        size_t savedataSize = ftell(f);
-        fseek(f, 0, SEEK_SET);
-
-        savedata = malloc(savedataSize);
-        size_t ret = fread(savedata, savedataSize, 1, f);
-
-        // TODO: handle ret return vlaue here!
-        if (ret) {
-            // ------
+    if (file_exists(savedata_filename))
+    {
+        size_t savedata_size = 0;
+        savedata = read_whole_file(savedata_filename, &savedata_size);
+        if (savedata == NULL)
+        {
+            // HINT: do not go on without the savedata. that would create a new ToxID and later overwrite the file
+            dbg(LOGLEVEL_ERROR, "could not read savedata file %s", savedata_filename);
+            return NULL;
         }
-
-        fclose(f);
 
         options.savedata_type = TOX_SAVEDATA_TYPE_TOX_SAVE;
         options.savedata_data = savedata;
-        options.savedata_length = savedataSize;
+        options.savedata_length = savedata_size;
     }
 
 #ifdef TOX_HAVE_TOXUTIL
