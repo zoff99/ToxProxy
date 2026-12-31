@@ -2321,133 +2321,114 @@ static void *notification_thread_func(void *UNUSED(data))
     pthread_exit(0);
 }
 
+// HINT: a saved group message starts with the public key of the peer as uppercase hex
+#define GROUP_MSG_PEER_HEX_LEN (TOX_GROUP_PEER_PUBLIC_KEY_SIZE * 2)
+// HINT: then comes the message id as 8 lowercase hex digits and a ":"
+#define HEX_MSG_NUM_LEN_COLON 9
+
+/*
+ * A text message has arrived in a group. It is saved, and later sent to the master.
+ */
 static void group_message_callback(Tox *tox, uint32_t groupnumber, uint32_t peer_number, TOX_MESSAGE_TYPE UNUSED(type),
                                    const uint8_t *message, size_t length, uint32_t message_id, void *UNUSED(userdata))
 {
     dbg(LOGLEVEL_DEBUG, "received group text message group:%d peer:%d", groupnumber, peer_number);
 
-    uint8_t public_key_bin[TOX_GROUP_PEER_PUBLIC_KEY_SIZE];
-    CLEAR(public_key_bin);
-    Tox_Err_Group_Peer_Query error;
-    bool res = tox_group_peer_get_public_key(tox, groupnumber, peer_number, public_key_bin, &error);
-
-    if (res == false) {
-        dbg(LOGLEVEL_DEBUG, "received group text message from peer without pubkey?");
+    if (((message == NULL) && (length > 0)) || (length > TOX_GROUP_MAX_MESSAGE_LENGTH))
+    {
         return;
-    } else {
-        uint8_t group_id_buffer[TOX_GROUP_CHAT_ID_SIZE];
-        CLEAR(group_id_buffer);
-        bool res2 = tox_group_get_chat_id(tox, groupnumber, group_id_buffer, NULL);
-        if (res2 == false) {
-            dbg(LOGLEVEL_WARN, "group id unknown?");
-            return;
-        } else {
-
-            ping_push_service_if_master_offline("group_message_callback");
-
-            char public_key_hex[tox_public_key_hex_size];
-            CLEAR(public_key_hex);
-            bin2upHex(public_key_bin, tox_public_key_size(), public_key_hex, tox_public_key_hex_size);
-
-#define HEX_MSG_NUM_LEN_COLON 9
-
-            // --------- old way ---------
-            // --------- old way ---------
-            // --------- old way ---------
-            // writeConferenceMessageHelper(tox, group_id_buffer, newmsg, (length + HEX_MSG_NUM_LEN_COLON), public_key_hex, 1);
-            // --------- old way ---------
-            // --------- old way ---------
-            // --------- old way ---------
-
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            Group_message *gm = orma_new_Group_message(o->db);
-            // -------
-            size_t length_m_text = length + 64 + HEX_MSG_NUM_LEN_COLON;
-            uint8_t *message_m = calloc(1, length_m_text);
-            // put peer pubkey as uppercase hex in front of message
-            memcpy(message_m, public_key_hex, 64);
-            // add uint32_t message_id (as lowercase hex) + ":" in front of the text message bytes!!
-            uint8_t *t1 = (uint8_t *)(&(message_id));
-            uint8_t *t2 = t1 + 1;
-            uint8_t *t3 = t1 + 2;
-            uint8_t *t4 = t1 + 3;
-            sprintf((char *)(message_m + 64), "%02x%02x%02x%02x:", *t4, *t3, *t2, *t1); // BEWARE: this adds a NULL byte at the end
-            // put message bin after peer pubkey
-            memcpy(message_m + 64 + HEX_MSG_NUM_LEN_COLON, message, length);
-
-            uint32_t raw_message_len = tox_messagev2_size(length_m_text, TOX_FILE_KIND_MESSAGEV2_SEND, 0);
-            dbg(LOGLEVEL_DEBUG, "writeConferenceMessageGr:raw_message_len=%d length_m_text=%d", raw_message_len, (int)length_m_text);
-            uint8_t *raw_message_data = calloc(1, raw_message_len);
-            uint32_t ts_sec = (uint32_t)get_unix_time();
-            char msgid[TOX_PUBLIC_KEY_SIZE];
-            CLEAR(msgid);
-            bool res = tox_messagev2_wrap(length_m_text, TOX_FILE_KIND_MESSAGEV2_SEND,
-                                        0, message_m, ts_sec, 0,
-                                        raw_message_data, (uint8_t *)msgid);
-            if (res) {}
-
-            char msg_id_hex[tox_public_key_hex_size];
-            CLEAR(msg_id_hex);
-            bin2upHex((const uint8_t *)msgid, tox_public_key_size(), msg_id_hex, tox_public_key_hex_size);
-            dbg(LOGLEVEL_DEBUG, "writeConferenceMessageGr:msg_id_hex=%s", msg_id_hex);
-
-
-
-            // ----------------------
-            // ----------------------
-            uint32_t rawMsgSize2 = tox_messagev2_size(raw_message_len, TOX_FILE_KIND_MESSAGEV2_SYNC, 0);
-            uint8_t *raw_message2 = calloc(1, rawMsgSize2);
-            uint8_t *msgid2 = calloc(1, TOX_PUBLIC_KEY_SIZE);
-            tox_messagev2_sync_wrap(raw_message_len, group_id_buffer, TOX_FILE_KIND_MESSAGEV2_SEND,
-                                    raw_message_data, 987, 775, raw_message2, msgid2);
-            dbg(LOGLEVEL_DEBUG, "send_sync_msg_single: wrapped raw message = %p TOX_FILE_KIND_MESSAGEV2_SEND", raw_message2);
-            char msgid2_str[tox_public_key_hex_size + 1];
-            CLEAR(msgid2_str);
-            bin2upHex(msgid2, tox_public_key_size(), msgid2_str, tox_public_key_hex_size);
-            dbg(LOGLEVEL_DEBUG, "send_sync_msg_single:msgid2=%s msgid_orig=%s", msgid2_str, msg_id_hex);
-
-
-
-            // -------
-            gm->groupid = bin_to_hex_csb(group_id_buffer, TOX_GROUP_CHAT_ID_SIZE);
-            // -------
-            dbg(LOGLEVEL_DEBUG, "writeConferenceMessageGr:public_key_hex=%s", public_key_hex);
-            gm->peerpubkey = csb(public_key_hex);
-            // -------
-            gm->datahex = bin_to_hex_csb(message, length);
-            // -------
-            gm->wrappeddatahex = bin_to_hex_csb(raw_message2, rawMsgSize2);
-            // -------
-            gm->message_id = message_id;
-            // -------
-            gm->timstamp_recv = ts_sec;
-            // -------
-            gm->message_hashid = csb(msg_id_hex);
-            // -------
-            gm->message_sync_hashid = csb(msgid2_str);
-            // -------
-            // -------
-            int64_t inserted_id = orma_insertIntoGroup_message(gm);
-            orma_free_Group_message(gm);
-            dbg(LOGLEVEL_DEBUG, "group_message inserted id: %lld", (long long)inserted_id);
-
-            free(message_m);
-            free(raw_message_data);
-
-            free(msgid2);
-            free(raw_message2);
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-        }
     }
 
+    uint8_t public_key_bin[TOX_GROUP_PEER_PUBLIC_KEY_SIZE];
+    CLEAR(public_key_bin);
+    if (!tox_group_peer_get_public_key(tox, groupnumber, peer_number, public_key_bin, NULL))
+    {
+        dbg(LOGLEVEL_DEBUG, "received group text message from peer without pubkey?");
+        return;
+    }
+
+    uint8_t group_id_bin[TOX_GROUP_CHAT_ID_SIZE];
+    CLEAR(group_id_bin);
+    if (!tox_group_get_chat_id(tox, groupnumber, group_id_bin, NULL))
+    {
+        dbg(LOGLEVEL_WARN, "group id unknown?");
+        return;
+    }
+
+    ping_push_service_if_master_offline("group_message_callback");
+
+    char public_key_hex[GROUP_MSG_PEER_HEX_LEN + 1];
+    CLEAR(public_key_hex);
+    bin2upHex(public_key_bin, sizeof(public_key_bin), public_key_hex, sizeof(public_key_hex));
+
+    // HINT: the text for the master is: peer public key + message id + ":" + the message of the peer
+    const size_t text_len = GROUP_MSG_PEER_HEX_LEN + HEX_MSG_NUM_LEN_COLON + length;
+    const uint32_t raw_message_len = tox_messagev2_size(text_len, TOX_FILE_KIND_MESSAGEV2_SEND, 0);
+    const uint32_t wrapped_len = tox_messagev2_size(raw_message_len, TOX_FILE_KIND_MESSAGEV2_SYNC, 0);
+    const uint32_t ts_sec = (uint32_t)get_unix_time();
+
+    // HINT: 1 more byte for the text, because snprintf() adds a NULL byte after the ":"
+    uint8_t *text = calloc(1, text_len + 1);
+    uint8_t *raw_message = calloc(1, raw_message_len);
+    uint8_t *wrapped_message = calloc(1, wrapped_len);
+    Group_message *gm = orma_new_Group_message(o->db);
+    uint8_t msg_id[TOX_PUBLIC_KEY_SIZE];
+    CLEAR(msg_id);
+    uint8_t sync_id[TOX_PUBLIC_KEY_SIZE];
+    CLEAR(sync_id);
+    bool ok = (text != NULL) && (raw_message != NULL) && (wrapped_message != NULL) && (gm != NULL);
+
+    if (ok)
+    {
+        memcpy(text, public_key_hex, GROUP_MSG_PEER_HEX_LEN);
+        snprintf((char *)(text + GROUP_MSG_PEER_HEX_LEN), HEX_MSG_NUM_LEN_COLON + 1, "%08x:", (unsigned int)message_id);
+        if (length > 0)
+        {
+            memcpy(text + GROUP_MSG_PEER_HEX_LEN + HEX_MSG_NUM_LEN_COLON, message, length);
+        }
+
+        ok = tox_messagev2_wrap(text_len, TOX_FILE_KIND_MESSAGEV2_SEND, 0, text, ts_sec, 0, raw_message, msg_id);
+    }
+
+    if (ok)
+    {
+        // HINT: the master gets a "sync message". here the group id is used in the place of the sender
+        ok = tox_messagev2_sync_wrap(raw_message_len, group_id_bin, TOX_FILE_KIND_MESSAGEV2_SEND,
+                                     raw_message, 987, 775, wrapped_message, sync_id);
+    }
+
+    if (ok)
+    {
+        char msg_id_hex[(TOX_PUBLIC_KEY_SIZE * 2) + 1];
+        CLEAR(msg_id_hex);
+        bin2upHex(msg_id, sizeof(msg_id), msg_id_hex, sizeof(msg_id_hex));
+        char sync_id_hex[(TOX_PUBLIC_KEY_SIZE * 2) + 1];
+        CLEAR(sync_id_hex);
+        bin2upHex(sync_id, sizeof(sync_id), sync_id_hex, sizeof(sync_id_hex));
+
+        gm->groupid = bin_to_hex_csb(group_id_bin, sizeof(group_id_bin));
+        gm->peerpubkey = csb(public_key_hex);
+        gm->datahex = bin_to_hex_csb(message, length);
+        gm->wrappeddatahex = bin_to_hex_csb(wrapped_message, wrapped_len);
+        gm->message_id = message_id;
+        gm->timstamp_recv = ts_sec;
+        gm->message_hashid = csb(msg_id_hex);
+        gm->message_sync_hashid = csb(sync_id_hex);
+        int64_t inserted_id = orma_insertIntoGroup_message(gm);
+        dbg(LOGLEVEL_DEBUG, "group_message inserted id: %lld msg_id=%s", (long long)inserted_id, msg_id_hex);
+    }
+    else
+    {
+        dbg(LOGLEVEL_WARN, "group message could not be saved");
+    }
+
+    if (gm != NULL)
+    {
+        orma_free_Group_message(gm);
+    }
+    free(wrapped_message);
+    free(raw_message);
+    free(text);
 }
 
 static void group_invite_cb(Tox *tox, uint32_t friend_number, const uint8_t *invite_data, size_t length,
