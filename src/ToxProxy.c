@@ -367,7 +367,11 @@ void dbg(int level, const char *msg, ...)
 {
     struct timeval tv;
     gettimeofday(&tv, NULL);
-    struct tm tm = *localtime(&tv.tv_sec);
+    // HINT: localtime() is not safe when 2 threads write log lines at the same time
+    const time_t now_sec = tv.tv_sec;
+    struct tm tm;
+    CLEAR(tm);
+    localtime_r(&now_sec, &tm);
 
     if (msg == NULL || strlen(msg) < 1) {
         // log message is NULL or msg length is 0 or negative
@@ -378,8 +382,12 @@ void dbg(int level, const char *msg, ...)
     // char buffer[26 + 5 + strlen(msg) + 1]; // = "0000-00-00 00:00:00.000000 [_] msg\n" -- removed extra trailing \0\0.
     const size_t len = 26 + 5 + strlen(msg) + 2;
     char *buffer = calloc(1, len);
+    if (buffer == NULL)
+    {
+        return;
+    }
     snprintf(buffer, len, "%04d-%02d-%02d %02d:%02d:%02d.%06ld [_] %s\n", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-             tm.tm_hour, tm.tm_min, tm.tm_sec, tv.tv_usec, msg);
+             tm.tm_hour, tm.tm_min, tm.tm_sec, (long)tv.tv_usec, msg);
 
     switch (level) {
         case LOGLEVEL_ERROR:
