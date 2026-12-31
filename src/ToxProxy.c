@@ -1406,25 +1406,6 @@ static void get_master_pubkey_hex(char *public_key_hex, size_t public_key_hex_si
 
 bool is_master(const char *public_key_hex)
 {
-    // mastersql
-
-    // --------- DEBUG ---------
-    // --------- DEBUG ---------
-    // --------- DEBUG ---------
-    /*
-    Self *s = orma_selectFromSelf(o->db);
-    SelfList *sl = s->toList(s);
-    Self **pd = sl->l;
-    for(int i=0;i<sl->items;i++)
-    {
-        dbg(LOGLEVEL_DEBUG, "masterpubkey: _%s_ compare pk: _%s_", (*pd)->master_pubkey->s, public_key_hex);
-    }
-    orma_free_SelfList(sl);
-     */
-    // --------- DEBUG ---------
-    // --------- DEBUG ---------
-    // --------- DEBUG ---------
-
     Self *s2 = orma_selectFromSelf(o->db);
     if (s2 == NULL)
     {
@@ -3202,12 +3183,6 @@ int main(int argc, char *argv[])
     check_current_directory_writeable();
     openLogFile();
 
-    // ---- test ASAN ----
-    // char *x = (char*)malloc(10 * sizeof(char*));
-    // free(x);
-    // x[0] = 1;
-    // ---- test ASAN ----
-
     fprintf(stdout, "ToxProxy version: %s\n", global_version_string);
     dbg(LOGLEVEL_INFO, "ToxProxy version: %s", global_version_string);
     dbg(LOGLEVEL_INFO, "libsodium version: %s", sodium_version_string());
@@ -3260,34 +3235,6 @@ int main(int argc, char *argv[])
     save_own_toxid(tox, toxid_hbuf, sizeof(toxid_hbuf));
 
     migrate_legacy_masterfile();
-
-/*
-    // ######## DEBUG ########
-    // ######## DEBUG ########
-    // ######## DEBUG ########
-    // ----------- add master --------------
-    // first we need to remove ALL friends. and then add master as friend 0
-    {
-        for(int i=0;i<2000;i++) {
-            tox_friend_delete(tox, i, NULL);
-            dbg(LOGLEVEL_INFO, "remove friend num: %d", i);
-            updateToxSavedata(tox);
-        }
-    }
-    // -------------------------------------
-    uint8_t master_public_key_bin[tox_public_key_size()];
-    uint8_t master_public_key_hex[tox_public_key_size()*2 + 1];
-    memset(master_public_key_hex, 0, tox_public_key_size()*2 + 1);
-    get_master_pubkey_hex((char *)master_public_key_hex);
-    hex_string_to_bin((const char*)master_public_key_hex, tox_public_key_size() * 2, (char *) master_public_key_bin, tox_public_key_size());
-    tox_friend_add_norequest(tox, master_public_key_bin, NULL);
-    updateToxSavedata(tox);
-    // ----------- add master --------------
-    // ######## DEBUG ########
-    // ######## DEBUG ########
-    // ######## DEBUG ########
-*/
-
 
     // ---------- check that master is actually friend number 0 (zero) -----------
     // if this check fails. stop here
