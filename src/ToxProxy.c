@@ -758,12 +758,30 @@ void usleep_usec(uint64_t usec)
     nanosleep(&ts, NULL);
 }
 
+/*
+ * Convert bytes into an uppercase hex string with a NULL terminator.
+ * "hex_size" is the size of the "hex" buffer, it must be at least (2 * bin_size) + 1.
+ * If the buffer is too small, "hex" is set to an empty string.
+ */
 void bin2upHex(const uint8_t *bin, uint32_t bin_size, char *hex, uint32_t hex_size)
 {
+    if ((hex == NULL) || (hex_size < 1))
+    {
+        return;
+    }
+
+    // HINT: sodium_bin2hex() stops the whole program if the hex buffer is too small
+    if ((bin == NULL) || ((uint64_t)hex_size < (((uint64_t)bin_size * 2) + 1)))
+    {
+        hex[0] = '\0';
+        return;
+    }
+
     sodium_bin2hex(hex, hex_size, bin, bin_size);
 
-    for (size_t i = 0; i < hex_size - 1; i++) {
-        hex[i] = toupper(hex[i]);
+    for (size_t i = 0; hex[i] != '\0'; i++)
+    {
+        hex[i] = (char)toupper((unsigned char)hex[i]);
     }
 }
 
