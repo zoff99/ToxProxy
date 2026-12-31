@@ -410,189 +410,109 @@ static void shutdown_db()
     dbg(LOGLEVEL_INFO, "shutting db DONE");
 }
 
+/*
+ * Run one or more SQL statements, and write "description" and the result into the log.
+ */
+static void run_sql(const char *description, const char *sql)
+{
+    dbg(LOGLEVEL_INFO, "%s", description);
+    CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql);
+    dbg(LOGLEVEL_INFO, "res1: %d", res1);
+}
+
 void my_custom_schema_upgrade_callback(uint32_t old_version, uint32_t new_version)
 {
     printf("STUB: schema upgrade from %d to %d\n", old_version, new_version);
     if (new_version == 1)
     {
-        {
-        char *sql2 = "CREATE TABLE IF NOT EXISTS \"Group\" ("
-        "      \"groupid\" TEXT,    "
-        "      \"is_silent\" BOOLEAN,    "
-        "      \"last_update_timestamp\" INTEGER,    "
-        "      PRIMARY KEY(\"groupid\")    "
-        "    );    "
-        ;
-        dbg(LOGLEVEL_INFO, "creating table: Group");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-        {
-        char *sql2 = "CREATE TABLE IF NOT EXISTS \"Friend\" ("
-        "      \"pubkey\" TEXT,    "
-        "      \"is_master\" BOOLEAN,    "
-        "      \"is_silent\" BOOLEAN,    "
-        "      \"last_update_timestamp\" INTEGER,    "
-        "      PRIMARY KEY(\"pubkey\")    "
-        "    );    "
-        ;
-        dbg(LOGLEVEL_INFO, "creating table: Friend");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-        {
-        char *sql2 = "CREATE TABLE IF NOT EXISTS \"Lov\" ("
-        "      \"key\" TEXT,    "
-        "      \"value\" TEXT,    "
-        "      PRIMARY KEY(\"key\")    "
-        "    );    "
-        ;
-        dbg(LOGLEVEL_INFO, "creating table: Lov");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-        {
-        char *sql2 = "CREATE TABLE IF NOT EXISTS \"Message\" ("
-        "  \"id\" INTEGER,"
-        "  \"pubkey\" TEXT,"
-        "  \"datahex\" TEXT,"
-        "  \"wrappeddatahex\" TEXT,"
-        "  \"message_id\" INTEGER,"
-        "  \"timstamp_recv\" INTEGER,"
-        "  \"message_hashid\" TEXT,"
-        "  \"message_sync_hashid\" TEXT,"
-        "  \"mtype\" INTEGER,"
-        "  PRIMARY KEY(\"id\" AUTOINCREMENT)"
-        ");"
-        ;
-        dbg(LOGLEVEL_INFO, "creating table: Message");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
+        run_sql("creating table: Group",
+                "CREATE TABLE IF NOT EXISTS \"Group\" ("
+                "      \"groupid\" TEXT,    "
+                "      \"is_silent\" BOOLEAN,    "
+                "      \"last_update_timestamp\" INTEGER,    "
+                "      PRIMARY KEY(\"groupid\")    "
+                "    );    ");
+        run_sql("creating table: Friend",
+                "CREATE TABLE IF NOT EXISTS \"Friend\" ("
+                "      \"pubkey\" TEXT,    "
+                "      \"is_master\" BOOLEAN,    "
+                "      \"is_silent\" BOOLEAN,    "
+                "      \"last_update_timestamp\" INTEGER,    "
+                "      PRIMARY KEY(\"pubkey\")    "
+                "    );    ");
+        run_sql("creating table: Lov",
+                "CREATE TABLE IF NOT EXISTS \"Lov\" ("
+                "      \"key\" TEXT,    "
+                "      \"value\" TEXT,    "
+                "      PRIMARY KEY(\"key\")    "
+                "    );    ");
+        run_sql("creating table: Message",
+                "CREATE TABLE IF NOT EXISTS \"Message\" ("
+                "  \"id\" INTEGER,"
+                "  \"pubkey\" TEXT,"
+                "  \"datahex\" TEXT,"
+                "  \"wrappeddatahex\" TEXT,"
+                "  \"message_id\" INTEGER,"
+                "  \"timstamp_recv\" INTEGER,"
+                "  \"message_hashid\" TEXT,"
+                "  \"message_sync_hashid\" TEXT,"
+                "  \"mtype\" INTEGER,"
+                "  PRIMARY KEY(\"id\" AUTOINCREMENT)"
+                ");");
 
-        {
-        char *sql2 = "CREATE TABLE IF NOT EXISTS \"Group_message\" ("
-        "  \"id\" INTEGER,"
-        "  \"groupid\" TEXT,"
-        "  \"peerpubkey\" TEXT,"
-        "  \"datahex\" TEXT,"
-        "  \"wrappeddatahex\" TEXT,"
-        "  \"message_id\" INTEGER,"
-        "  \"timstamp_recv\" INTEGER,"
-        "  \"message_hashid\" TEXT,"
-        "  \"message_sync_hashid\" TEXT,"
-        "  \"mtype\" INTEGER,"
-        "  PRIMARY KEY(\"id\" AUTOINCREMENT)"
-        ");"
-        ;
-        dbg(LOGLEVEL_INFO, "creating table: Group_message");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-        {
-        char *sql2 = "CREATE TABLE IF NOT EXISTS \"Self\" ("
-        "  \"toxid\" TEXT,"
-        "  \"master_pubkey\" TEXT,"
-        "  PRIMARY KEY(\"toxid\")"
-        ");"
-        ;
-        dbg(LOGLEVEL_INFO, "creating table: Self");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-
-        /* done already above */
-        /* done already above */
-        /* done already above */
-        // -- update 0001 --
-        /*
-        {
-        char *sql2 = "ALTER TABLE \"Friend\" ADD COLUMN last_update_timestamp INTEGER;";
-        dbg(LOGLEVEL_INFO, "alter table: Friend");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-
-        {
-        char *sql2 = "ALTER TABLE \"Group\" ADD COLUMN last_update_timestamp INTEGER;";
-        dbg(LOGLEVEL_INFO, "alter table: Group");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-        */
-        // done already above
-        // done already above
-        // done already above
+        run_sql("creating table: Group_message",
+                "CREATE TABLE IF NOT EXISTS \"Group_message\" ("
+                "  \"id\" INTEGER,"
+                "  \"groupid\" TEXT,"
+                "  \"peerpubkey\" TEXT,"
+                "  \"datahex\" TEXT,"
+                "  \"wrappeddatahex\" TEXT,"
+                "  \"message_id\" INTEGER,"
+                "  \"timstamp_recv\" INTEGER,"
+                "  \"message_hashid\" TEXT,"
+                "  \"message_sync_hashid\" TEXT,"
+                "  \"mtype\" INTEGER,"
+                "  PRIMARY KEY(\"id\" AUTOINCREMENT)"
+                ");");
+        run_sql("creating table: Self",
+                "CREATE TABLE IF NOT EXISTS \"Self\" ("
+                "  \"toxid\" TEXT,"
+                "  \"master_pubkey\" TEXT,"
+                "  PRIMARY KEY(\"toxid\")"
+                ");");
 
         // =================================================================================
-        {
-        char *sql2 = "INSERT into \"Lov\" (key, value) values ('db_version', '1')";
-        dbg(LOGLEVEL_INFO, "db version: 1");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-        {
-        char *sql2 = "update \"Lov\" set value='1' where key='db_version'";
-        dbg(LOGLEVEL_INFO, "db version: 1");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
+        run_sql("db version: 1",
+                "INSERT into \"Lov\" (key, value) values ('db_version', '1')");
+        run_sql("db version: 1",
+                "update \"Lov\" set value='1' where key='db_version'");
         // =================================================================================
-        // -- update 0001 --
 
-
-        {
-        char *sql2 = ""
-        "CREATE INDEX IF NOT EXISTS \"index_last_update_timestamp_on_Friend\" ON Friend (last_update_timestamp);"
-        "CREATE INDEX IF NOT EXISTS \"index_timstamp_recv_on_Message\" ON Message (timstamp_recv);"
-        "CREATE INDEX IF NOT EXISTS \"index_timstamp_recv_on_Group_message\" ON Group_message (timstamp_recv);"
-        "CREATE INDEX IF NOT EXISTS \"index_message_hashid_on_Message\" ON Message (message_hashid);"
-        "CREATE INDEX IF NOT EXISTS \"index_message_hashid_on_Group_message\" ON Group_message (message_hashid);"
-        "CREATE INDEX IF NOT EXISTS \"index_last_update_timestamp_on_Group\" ON \"Group\" (last_update_timestamp);"
-        ;
-        dbg(LOGLEVEL_INFO, "creating indexes");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
+        run_sql("creating indexes",
+                "CREATE INDEX IF NOT EXISTS \"index_last_update_timestamp_on_Friend\" ON Friend (last_update_timestamp);"
+                "CREATE INDEX IF NOT EXISTS \"index_timstamp_recv_on_Message\" ON Message (timstamp_recv);"
+                "CREATE INDEX IF NOT EXISTS \"index_timstamp_recv_on_Group_message\" ON Group_message (timstamp_recv);"
+                "CREATE INDEX IF NOT EXISTS \"index_message_hashid_on_Message\" ON Message (message_hashid);"
+                "CREATE INDEX IF NOT EXISTS \"index_message_hashid_on_Group_message\" ON Group_message (message_hashid);"
+                "CREATE INDEX IF NOT EXISTS \"index_last_update_timestamp_on_Group\" ON \"Group\" (last_update_timestamp);");
     }
     else if (new_version == 2)
     {
-        {
-        char *sql2 = ""
-        "ALTER TABLE \"Group\" ADD COLUMN missed_sync_count INTEGER DEFAULT '0';"
-        "ALTER TABLE \"Group\" ADD COLUMN sync_seen INTEGER DEFAULT '0';"
-        ;
-        dbg(LOGLEVEL_INFO, "alter table: Group");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
+        run_sql("alter table: Group",
+                "ALTER TABLE \"Group\" ADD COLUMN missed_sync_count INTEGER DEFAULT '0';"
+                "ALTER TABLE \"Group\" ADD COLUMN sync_seen INTEGER DEFAULT '0';");
 
-        {
-        char *sql2 = "update \"Lov\" set value='2' where key='db_version'";
-        dbg(LOGLEVEL_INFO, "db version: 2");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
+        run_sql("db version: 2",
+                "update \"Lov\" set value='2' where key='db_version'");
     }
     else if (new_version == 3)
     {
-        {
-        char *sql2 = ""
-        "ALTER TABLE \"Friend\" ADD COLUMN missed_sync_count INTEGER DEFAULT '0';"
-        "ALTER TABLE \"Friend\" ADD COLUMN sync_seen INTEGER DEFAULT '0';"
-        ;
-        dbg(LOGLEVEL_INFO, "alter table: Friend");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
+        run_sql("alter table: Friend",
+                "ALTER TABLE \"Friend\" ADD COLUMN missed_sync_count INTEGER DEFAULT '0';"
+                "ALTER TABLE \"Friend\" ADD COLUMN sync_seen INTEGER DEFAULT '0';");
 
-        {
-        char *sql2 = "update \"Lov\" set value='3' where key='db_version'";
-        dbg(LOGLEVEL_INFO, "db version: 3");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-        }
-
+        run_sql("db version: 3",
+                "update \"Lov\" set value='3' where key='db_version'");
     }
 }
 
@@ -2816,12 +2736,8 @@ void db_process_old_sync_items(Tox *tox)
        3. Delete any groups that have missed the last 2 consecutive syncs.
        SQL: DELETE FROM group WHERE missed_sync_count >= 2;
     */
-    {
-    char *sql2 = "UPDATE \"Group\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0';";
-    dbg(LOGLEVEL_INFO, "UPDATE \"Group\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0'");
-    CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-    dbg(LOGLEVEL_INFO, "res1: %d", res1);
-    }
+    run_sql("UPDATE \"Group\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0'",
+            "UPDATE \"Group\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0';");
 
     {
     Group *g = orma_updateGroup(o->db);
