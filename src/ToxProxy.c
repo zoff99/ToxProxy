@@ -782,18 +782,56 @@ void bin2upHex(const uint8_t *bin, uint32_t bin_size, char *hex, uint32_t hex_si
     }
 }
 
-int hex_string_to_bin(const char *hex_string, size_t hex_len, char *output, size_t output_size)
+/*
+ * return: the value (0 to 15) of one hex digit, or -1 if the character is not a hex digit
+ */
+static int hex_digit_value(char c)
 {
-    if (output_size == 0 || hex_len != output_size * 2) {
-        return -1;
+    if ((c >= '0') && (c <= '9'))
+    {
+        return c - '0';
     }
 
-    for (size_t i = 0; i < output_size; ++i) {
-        sscanf(hex_string, "%2hhx", (unsigned char *) &output[i]);
-        hex_string += 2;
+    if ((c >= 'A') && (c <= 'F'))
+    {
+        return 10 + (c - 'A');
     }
 
-    return 0;
+    if ((c >= 'a') && (c <= 'f'))
+    {
+        return 10 + (c - 'a');
+    }
+
+    return -1;
+}
+
+/*
+ * Convert a hex string (upper or lower case) into bytes.
+ * "hex" must have exactly 2 hex digits for every byte of "bin", so "bin" can never overflow.
+ *
+ * return: true on success. false if the length is wrong or a character is not a hex digit
+ */
+static bool hex_to_bin(const char *hex, size_t hex_len, uint8_t *bin, size_t bin_size)
+{
+    if ((hex == NULL) || (bin == NULL) || (bin_size == 0) || (hex_len != (bin_size * 2)))
+    {
+        return false;
+    }
+
+    for (size_t i = 0; i < bin_size; i++)
+    {
+        const int high = hex_digit_value(hex[2 * i]);
+        const int low = hex_digit_value(hex[(2 * i) + 1]);
+
+        if ((high < 0) || (low < 0))
+        {
+            return false;
+        }
+
+        bin[i] = (uint8_t)((high << 4) | low);
+    }
+
+    return true;
 }
 
 /*
@@ -1364,11 +1402,15 @@ static int64_t get_master_friend_num(const Tox *tox)
         return -2;
     }
 
-    uint8_t master_public_key_bin[tox_public_key_size()];
-    uint8_t master_public_key_hex[tox_public_key_size()*2 + 1];
-    memset(master_public_key_hex, 0, tox_public_key_size()*2 + 1);
-    get_master_pubkey_hex((char *)master_public_key_hex);
-    hex_string_to_bin((const char*)master_public_key_hex, tox_public_key_size() * 2, (char *) master_public_key_bin, tox_public_key_size());
+    char master_public_key_hex[TOX_PUBLIC_KEY_SIZE * 2 + 1];
+    CLEAR(master_public_key_hex);
+    get_master_pubkey_hex(master_public_key_hex);
+
+    uint8_t master_public_key_bin[TOX_PUBLIC_KEY_SIZE];
+    if (!hex_to_bin(master_public_key_hex, strlen(master_public_key_hex), master_public_key_bin, sizeof(master_public_key_bin)))
+    {
+        return -3;
+    }
 
     Tox_Err_Friend_By_Public_Key error;
     uint32_t master_friend_num = tox_friend_by_public_key(tox, master_public_key_bin, &error);
@@ -1749,11 +1791,13 @@ void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_m
                     )
                ) {
                 char *pubKey = (char *)(message_text + 3);
-                uint8_t public_key_bin[tox_public_key_size()];
-                hex_string_to_bin(pubKey, tox_public_key_size() * 2, (char *) public_key_bin, tox_public_key_size());
-                tox_friend_add_norequest(tox, public_key_bin, NULL);
-                add_friend_to_db(pubKey, tox_public_key_hex_size_without_null_termin, false);
-                updateToxSavedata(tox);
+                uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
+                if (hex_to_bin(pubKey, TOX_PUBLIC_KEY_SIZE * 2, public_key_bin, sizeof(public_key_bin)))
+                {
+                    tox_friend_add_norequest(tox, public_key_bin, NULL);
+                    add_friend_to_db(pubKey, tox_public_key_hex_size_without_null_termin, false);
+                    updateToxSavedata(tox);
+                }
             } else if (
                           strlen((char *) message_text) == strlen("DELETE_EVERYTHING")
                        && strncmp((char *) message_text, "DELETE_EVERYTHING", (size_t)(strlen("DELETE_EVERYTHING"))) == 0
