@@ -2722,122 +2722,151 @@ void db_mark_group_as_seen(const char *groupidhex)
     update_group_sync_seen_in_db(groupidhex, tox_public_key_hex_size_without_null_termin);
 }
 
-void db_process_old_sync_items(Tox *tox)
+/*
+ * Step 1 of the sync aging (see db_process_old_sync_items): groups.
+ */
+static void remove_old_groups(Tox *tox)
 {
-    /*
-       This runs when a sync finishes successfully.
-
-       1. Increment the missed counter for anything NOT seen this time.
-       SQL: UPDATE group SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = 0;
-
-       2. Reset the missed counter to 0 for anything that WAS seen this time.
-       SQL: UPDATE group SET missed_sync_count = 0 WHERE sync_seen = 1;
-
-       3. Delete any groups that have missed the last 2 consecutive syncs.
-       SQL: DELETE FROM group WHERE missed_sync_count >= 2;
-    */
+    // 1. count up for groups that were NOT seen in this sync
     run_sql("UPDATE \"Group\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0'",
             "UPDATE \"Group\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0';");
 
-    {
+    // 2. start again at 0 for groups that were seen in this sync
     Group *g = orma_updateGroup(o->db);
-    int64_t affected_rows3 = g->missed_sync_countSet(g, (int32_t)0)->sync_seenEq(g, (int32_t)1)->execute(g);
-    dbg(LOGLEVEL_INFO,"missed_sync_countSet: affected rows: %d", (int)affected_rows3);
-    }
-
-    Group *p = orma_selectFromGroup(o->db);
-    GroupList *pl = p->missed_sync_countGe(p, (int32_t)2)->orderBygroupidAsc(p)->toList(p);
-    dbg(LOGLEVEL_INFO, "should leave group: pl->items=%lld", (long long)pl->items);
-    Group **pd = pl->l;
-    for(int i=0;i<pl->items;i++)
+    if (g != NULL)
     {
-        uint8_t group_id_bin[TOX_GROUP_CHAT_ID_SIZE];
-        if (!hex_to_bin((const char *)(*pd)->groupid->s, (*pd)->groupid->l, group_id_bin, sizeof(group_id_bin)))
-        {
-            // HINT: not a group id, so tox has no such group. the db row is deleted below
-            pd++;
-            continue;
-        }
-
-        Tox_Err_Group_State_Queries err1;
-        uint32_t group_number = tox_group_by_chat_id(tox, group_id_bin, &err1);
-
-        dbg(LOGLEVEL_INFO, "trying to leave old group: %s res=%d gnum=%d", (*pd)->groupid->s, (int)err1, (int)group_number);
-
-        if ((err1 == TOX_ERR_GROUP_STATE_QUERIES_OK) && (group_number != UINT32_MAX))
-        {
-            // leave old group
-            mid_announce_leave(g_mid_state, tox, group_number);
-            tox_group_leave(tox, group_number, (const uint8_t *)"", 0, NULL);
-            mid_on_group_delete(g_mid_state, tox, group_number);
-            dbg(LOGLEVEL_INFO, "leave old group: %s", (*pd)->groupid->s);
-            updateToxSavedata(tox);
-        }
-        pd++;
+        int64_t affected_rows3 = g->missed_sync_countSet(g, (int32_t)0)->sync_seenEq(g, (int32_t)1)->execute(g);
+        dbg(LOGLEVEL_INFO, "missed_sync_countSet: affected rows: %d", (int)affected_rows3);
     }
+
+    // 3. leave the groups that were missing in the last 2 syncs
+    Group *p = orma_selectFromGroup(o->db);
+    if (p == NULL)
+    {
+        return;
+    }
+
+    GroupList *pl = p->missed_sync_countGe(p, (int32_t)2)->orderBygroupidAsc(p)->toList(p);
+    if (pl == NULL)
+    {
+        return;
+    }
+
+    dbg(LOGLEVEL_INFO, "should leave group: pl->items=%lld", (long long)pl->items);
+
+    for (int i = 0; i < pl->items; i++)
+    {
+        const csorma_s *group_id_hex = pl->l[i]->groupid;
+        uint8_t group_id_bin[TOX_GROUP_CHAT_ID_SIZE];
+
+        // HINT: if it is not a group id, then tox has no such group. only the db row is deleted below
+        if (hex_to_bin((const char *)group_id_hex->s, group_id_hex->l, group_id_bin, sizeof(group_id_bin)))
+        {
+            Tox_Err_Group_State_Queries err1;
+            uint32_t group_number = tox_group_by_chat_id(tox, group_id_bin, &err1);
+
+            dbg(LOGLEVEL_INFO, "trying to leave old group: %s res=%d gnum=%d", group_id_hex->s, (int)err1, (int)group_number);
+
+            if ((err1 == TOX_ERR_GROUP_STATE_QUERIES_OK) && (group_number != UINT32_MAX))
+            {
+                // leave old group
+                mid_announce_leave(g_mid_state, tox, group_number);
+                tox_group_leave(tox, group_number, (const uint8_t *)"", 0, NULL);
+                mid_on_group_delete(g_mid_state, tox, group_number);
+                dbg(LOGLEVEL_INFO, "leave old group: %s", group_id_hex->s);
+                updateToxSavedata(tox);
+            }
+        }
+    }
+
     orma_free_GroupList(pl);
 
+    Group *g_del = orma_deleteFromGroup(o->db);
+    if (g_del != NULL)
     {
-        Group *p = orma_deleteFromGroup(o->db);
-        int64_t affected_rows2 = p->missed_sync_countGe(p, (int32_t)2)->execute(p);
+        int64_t affected_rows2 = g_del->missed_sync_countGe(g_del, (int32_t)2)->execute(g_del);
         dbg(LOGLEVEL_INFO, "have deleted groups (affected rows): %d", (int)affected_rows2);
     }
+}
 
+/*
+ * Step 2 of the sync aging (see db_process_old_sync_items): friends. The master is never removed.
+ */
+static void remove_old_friends(Tox *tox)
+{
+    // 1. count up for friends that were NOT seen in this sync
+    run_sql("UPDATE \"Friend\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0' AND is_master = '0'",
+            "UPDATE \"Friend\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0' AND is_master = '0';");
 
-    // --- FRIEND SYNC AGING LOGIC ---
+    // 2. start again at 0 for friends that were seen in this sync
+    Friend *f = orma_updateFriend(o->db);
+    if (f != NULL)
     {
-        // Increment missed counter for friends NOT seen this time (exclude master)
-        char *sql2 = "UPDATE \"Friend\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0' AND is_master = '0';";
-        dbg(LOGLEVEL_INFO, "UPDATE \"Friend\" SET missed_sync_count = missed_sync_count + 1 WHERE sync_seen = '0' AND is_master = '0'");
-        CSORMA_GENERIC_RESULT res1 = OrmaDatabase_run_multi_sql(o, (const uint8_t *)sql2);
-        dbg(LOGLEVEL_INFO, "res1: %d", res1);
-    }
-
-    {
-        // Reset missed counter to 0 for friends that WAS seen this time (exclude master)
-        Friend *f = orma_updateFriend(o->db);
         int64_t affected_rows3 = f->missed_sync_countSet(f, (int32_t)0)->sync_seenEq(f, (int32_t)1)->is_masterEq(f, (int32_t)0)->execute(f);
-        dbg(LOGLEVEL_INFO,"friend missed_sync_countSet: affected rows: %d", (int)affected_rows3);
+        dbg(LOGLEVEL_INFO, "friend missed_sync_countSet: affected rows: %d", (int)affected_rows3);
     }
 
+    // 3. remove the friends that were missing in the last 2 syncs
+    Friend *p = orma_selectFromFriend(o->db);
+    if (p == NULL)
     {
-        // Find friends that have missed >= 2 consecutive syncs
-        Friend *p = orma_selectFromFriend(o->db);
-        FriendList *pl = p->missed_sync_countGe(p, (int32_t)2)->is_masterEq(p, (int32_t)0)->orderBypubkeyAsc(p)->toList(p);
-        dbg(LOGLEVEL_INFO, "should leave old friend: pl->items=%lld", (long long)pl->items);
-        Friend **pd = pl->l;
-        for(int i=0;i<pl->items;i++)
+        return;
+    }
+
+    FriendList *pl = p->missed_sync_countGe(p, (int32_t)2)->is_masterEq(p, (int32_t)0)->orderBypubkeyAsc(p)->toList(p);
+    if (pl == NULL)
+    {
+        return;
+    }
+
+    dbg(LOGLEVEL_INFO, "should leave old friend: pl->items=%lld", (long long)pl->items);
+
+    for (int i = 0; i < pl->items; i++)
+    {
+        const csorma_s *public_key_hex = pl->l[i]->pubkey;
+        uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
+
+        // HINT: if it is not a public key, then tox has no such friend. only the db row is deleted below
+        if (hex_to_bin((const char *)public_key_hex->s, public_key_hex->l, public_key_bin, sizeof(public_key_bin)))
         {
-            // HINT: if it is not a public key, then tox has no such friend. only the db row is deleted
-            uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
-            if (hex_to_bin((const char *)(*pd)->pubkey->s, (*pd)->pubkey->l, public_key_bin, sizeof(public_key_bin)))
+            Tox_Err_Friend_By_Public_Key err1;
+            uint32_t friend_number = tox_friend_by_public_key(tox, public_key_bin, &err1);
+
+            dbg(LOGLEVEL_INFO, "trying to leave old friend: %s res=%d fnum=%d", public_key_hex->s, (int)err1, (int)friend_number);
+
+            if ((err1 == TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK) && (friend_number != UINT32_MAX))
             {
-                Tox_Err_Friend_By_Public_Key err1;
-                uint32_t friend_number = tox_friend_by_public_key(tox, public_key_bin, &err1);
-
-                dbg(LOGLEVEL_INFO, "trying to leave old friend: %s res=%d fnum=%d", (*pd)->pubkey->s, (int)err1, (int)friend_number);
-
-                if ((err1 == TOX_ERR_FRIEND_BY_PUBLIC_KEY_OK) && (friend_number != UINT32_MAX))
-                {
-                    // leave old friend
-                    tox_friend_delete(tox, friend_number, NULL);
-                    dbg(LOGLEVEL_INFO, "leave old friend: %s", (*pd)->pubkey->s);
-                    updateToxSavedata(tox);
-                    check_if_master_is_friend_zero(tox);
-                }
+                // leave old friend
+                tox_friend_delete(tox, friend_number, NULL);
+                dbg(LOGLEVEL_INFO, "leave old friend: %s", public_key_hex->s);
+                updateToxSavedata(tox);
+                check_if_master_is_friend_zero(tox);
             }
+        }
 
-            if ((*pd)->pubkey->l > 2) // sanity check, pubkey hex string should be at least 2 char long
+        if (public_key_hex->l > 2) // sanity check, pubkey hex string should be at least 2 char long
+        {
+            Friend *f_del = orma_deleteFromFriend(o->db);
+            if (f_del != NULL)
             {
-                Friend *f_del = orma_deleteFromFriend(o->db);
-                int64_t affected_rows2 = f_del->pubkeyEq(f_del, csb((const char *)(*pd)->pubkey->s))->execute(f_del);
+                // HINT: the where clause frees the string that it gets, so give it a copy
+                int64_t affected_rows2 = f_del->pubkeyEq(f_del, csb((const char *)public_key_hex->s))->execute(f_del);
                 dbg(LOGLEVEL_INFO, "have deleted friend from db (affected rows): %d", (int)affected_rows2);
             }
-            pd++;
         }
-        orma_free_FriendList(pl);
     }
 
+    orma_free_FriendList(pl);
+}
+
+/*
+ * This runs when a sync finishes successfully. In a sync the master sends all his groups and friends.
+ * A group or friend that was missing in 2 syncs in a row is not used by the master anymore, and is removed.
+ */
+void db_process_old_sync_items(Tox *tox)
+{
+    remove_old_groups(tox);
+    remove_old_friends(tox);
 }
 
 // --- Network Callback ---
