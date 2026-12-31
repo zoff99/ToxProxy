@@ -186,10 +186,9 @@ time_t g_last_received_time = 0;
 
 #define MAX_READ_FILE_SIZE (100 * 1024 * 1024) // never read files larger than 100 MiB into memory
 
-uint32_t tox_public_key_hex_size = 0; //initialized in main
-uint32_t tox_public_key_hex_size_without_null_termin = 0; //initialized in main
-uint32_t tox_address_hex_size = 0; //initialized in main
-uint32_t tox_address_hex_size_without_null_termin = 0; //initialized in main
+const uint32_t tox_public_key_hex_size = TOX_PUBLIC_KEY_SIZE * 2 + 1;
+const uint32_t tox_public_key_hex_size_without_null_termin = TOX_PUBLIC_KEY_SIZE * 2;
+const uint32_t tox_address_hex_size_without_null_termin = TOX_ADDRESS_SIZE * 2;
 
 const uint32_t tox_group_key_hex_size = TOX_GROUP_CHAT_ID_SIZE * 2 + 1;
 const uint32_t tox_group_key_hex_size_without_null_termin = TOX_GROUP_CHAT_ID_SIZE * 2;
@@ -3133,11 +3132,6 @@ int main(int argc, char *argv[])
     }
 
     all_groups_peer_name(tox);
-
-    tox_public_key_hex_size = tox_public_key_size() * 2 + 1;
-    tox_public_key_hex_size_without_null_termin = tox_public_key_size() * 2;
-    tox_address_hex_size = tox_address_size() * 2 + 1;
-    tox_address_hex_size_without_null_termin = tox_address_size() * 2;
 
     uint8_t tox_id_bin[TOX_ADDRESS_SIZE];
     tox_self_get_address(tox, tox_id_bin);
