@@ -1224,33 +1224,21 @@ void migrate_legacy_masterfile()
 
     dbg(LOGLEVEL_INFO, "migrating old legacy master file ...");
 
-    FILE *f = fopen(legacy_masterpubkey_filename, "rb");
-    if (! f)
+    size_t file_size = 0;
+    char *legacy_master_pubkey = (char *)read_whole_file(legacy_masterpubkey_filename, &file_size);
+    if (legacy_master_pubkey == NULL)
     {
         return;
     }
 
-    fseek(f, 0, SEEK_END);
-    long fsize = ftell(f);
-    fseek(f, 0, SEEK_SET);
-
-    if (fsize < 1)
+    // HINT: use only the public key, and nothing after it (like a newline)
+    if (file_size > (TOX_PUBLIC_KEY_SIZE * 2))
     {
-        fclose(f);
-        return;
+        legacy_master_pubkey[TOX_PUBLIC_KEY_SIZE * 2] = '\0';
     }
-
-    char *legacy_master_pubkey = calloc(1, fsize + 2);
-    long fsize_corr = fsize;
-    if (fsize > (TOX_PUBLIC_KEY_SIZE * 2))
-    {
-        fsize_corr = TOX_PUBLIC_KEY_SIZE * 2;
-    }
-    size_t res = fread(legacy_master_pubkey, fsize_corr, 1, f);
-    if (res) {}
-    fclose(f);
 
     add_master(legacy_master_pubkey);
+    free(legacy_master_pubkey);
     unlink(legacy_masterpubkey_filename);
     dbg(LOGLEVEL_INFO, "migrating old legacy master file ... DONE");
 }
