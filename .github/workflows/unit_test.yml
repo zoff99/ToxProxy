@@ -1,0 +1,39 @@
+name: unit test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+
+  test_linux_unittests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: install deps
+        run: |
+          sudo apt-get update && \
+          sudo DEBIAN_FRONTEND=noninteractive \
+          apt-get install -y --no-install-recommends \
+          libsodium-dev \
+          pkg-config
+
+      - name: run unit tests
+        run: |
+          cd unit_test/
+          make -j"$(nproc)" build_all
+          make test_all
+
+      - name: run unit asan tests
+        run: |
+          cd unit_test/
+          make clean
+          make -j"$(nproc)" CFLAGS_EXTRA="-fsanitize=address -fno-omit-frame-pointer" build_all
+          make CFLAGS_EXTRA="-fsanitize=address -fno-omit-frame-pointer" test_all

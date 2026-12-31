@@ -1,0 +1,35 @@
+name: Fil-C unit test
+
+# Compile ToxProxy and all its libraries with Fil-C (a memory safe C compiler)
+# and run the unit tests with it, see cfil_unit_test/run_docker_filc.sh
+
+on:
+  push:
+    paths-ignore:
+     - 'README.md'
+  pull_request:
+    paths-ignore:
+     - 'README.md'
+
+jobs:
+
+  test_linux_filc_unittests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: build docker image with the Fil-C compiler
+        run: |
+          cd cfil_unit_test/
+          ./run_docker_filc.sh build
+
+      - name: run unit tests with Fil-C
+        run: |
+          cd cfil_unit_test/
+          ./run_docker_filc.sh
+
+      - name: show the end of all log files
+        if: failure()
+        run: |
+          cd cfil_unit_test/
+          tail -n 200 artefacts/*.log artefacts/*.txt || true
