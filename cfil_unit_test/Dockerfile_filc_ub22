@@ -1,0 +1,75 @@
+#
+# Fil-C (https://fil-c.org) build environment for ToxProxy.
+#
+# Fil-C is a memory safe C compiler. A program that reads or writes outside of
+# an object, or uses freed memory, is stopped with a "filc panic".
+#
+#   /opt/filc         the Fil-C compiler:  /opt/filc/build/bin/clang
+#   /opt/filc_deps    libsodium, compiled with Fil-C
+#
+# used by: run_docker_filc.sh
+#
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# HINT: java is needed to run csorma_generator.java
+RUN apt-get update && \
+    apt-get -y install --no-install-recommends \
+        autoconf \
+        automake \
+        binutils \
+        ca-certificates \
+        curl \
+        file \
+        git \
+        libtool \
+        linux-libc-dev \
+        make \
+        openjdk-17-jdk-headless \
+        patchelf \
+        rsync \
+        xz-utils && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV FILC_VERSION=0.687
+ENV FILC_SHA256=aab538401f78a47ab261ee79afed8c6b99e1d4848e263ae159a75b03c1288da1
+ENV LIBSODIUM_COMMIT=35770039a37d1d96b03e3afe05c757973eb12063
+ENV FILC_CC=/opt/filc/build/bin/clang
+ENV FILC_DEPS=/opt/filc_deps
+
+# ---------------------------------------------------------------------------
+# Fil-C compiler (x86_64 binary release, comes with its own musl libc)
+# ---------------------------------------------------------------------------
+RUN mkdir -p /opt/filc && cd /tmp && \
+    curl -fL -o filc.tar.xz \
+      "https://github.com/pizlonator/fil-c/releases/download/v${FILC_VERSION}/filc-${FILC_VERSION}-linux-x86_64.tar.xz" && \
+    echo "${FILC_SHA256}  filc.tar.xz" | sha256sum -c - && \
+    tar -xf filc.tar.xz -C /opt/filc --strip-components=1 && \
+    rm -f filc.tar.xz && \
+    cd /opt/filc && ./setup.sh
+
+# smoke test: the compiler works, and an out of bounds write gets caught
+RUN cd /tmp && \
+    printf '#include <stdlib.h>\nint main(int c,char**v){char*p=malloc(16);p[c>1?16:0]=1;return 0;}\n' > filc_t.c && \
+    "$FILC_CC" -O2 -g -o filc_t filc_t.c && \
+    ./filc_t && \
+    if ./filc_t x 2>/tmp/filc_t.log ; then echo "Fil-C did not catch the overflow" ; exit 1 ; fi && \
+    grep -q 'filc panic' /tmp/filc_t.log && \
+    rm -f filc_t filc_t.c filc_t.log
+
+# ---------------------------------------------------------------------------
+# libsodium (no assembly), compiled with Fil-C
+# HINT: code that is compiled with Fil-C can only use libraries that are
+#       compiled with Fil-C too. libcurl is not needed, the tests use a fake.
+# ---------------------------------------------------------------------------
+RUN mkdir -p /opt/filc_src/libsodium && cd /opt/filc_src/libsodium && \
+    git init -q . && \
+    git fetch -q --depth 1 https://github.com/jedisct1/libsodium "$LIBSODIUM_COMMIT" && \
+    git checkout -q FETCH_HEAD && \
+    CC="$FILC_CC" CFLAGS="-O2 -g" ./configure --prefix="$FILC_DEPS" \
+      --disable-shared --enable-static --disable-asm > /dev/null && \
+    make -j"$(nproc)" > /dev/null && \
+    make install > /dev/null && \
+    rm -Rf /opt/filc_src/libsodium
