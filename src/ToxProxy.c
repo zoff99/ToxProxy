@@ -249,7 +249,8 @@ OrmaDatabase *o = NULL;
 MidState *g_mid_state = NULL;
 
 // functions defs ------------
-int ping_push_service();
+void ping_push_service(void);
+void ping_push_service_if_master_offline(const char *caller);
 void on_group_id_received(const char *groupidhex);
 // functions defs ------------
 
@@ -1833,14 +1834,7 @@ void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_m
 
 
 
-            if (masterIsOnline == false)
-            {
-                dbg(LOGLEVEL_DEBUG, "ping_push_service:friend_message_v2_cb");
-                if (ping_push_service() == 1)
-                {
-                    ping_push_service();
-                }
-            }
+            ping_push_service_if_master_offline("friend_message_v2_cb");
 
 
 
@@ -2018,11 +2012,7 @@ void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_
         }
 
         // HINT: only for a new edit, not when the friend sends the same edit again
-        if (masterIsOnline == false)
-        {
-            dbg(LOGLEVEL_DEBUG, "ping_push_service:friend_correct_message_v2_cb");
-            ping_push_service();
-        }
+        ping_push_service_if_master_offline("friend_correct_message_v2_cb");
     }
 
     tox_util_friend_send_msg_receipt_v2(tox, friend_number, msg_id, 0);
@@ -2119,14 +2109,7 @@ void send_sync_msgs_of_friend__messages(Tox *tox)
     {
         if (i == 0)
         {
-            if (masterIsOnline == false)
-            {
-                dbg(LOGLEVEL_DEBUG, "ping_push_service:send_sync_msgs_of_friend__messages");
-                if (ping_push_service() == 1)
-                {
-                    ping_push_service();
-                }
-            }
+            ping_push_service_if_master_offline("send_sync_msgs_of_friend__messages");
         }
         // HINT: an older app of the master would ignore edits. keep them until the app is updated
         if (((*pd)->mtype == TOX_FILE_KIND_MESSAGEV2_ALTER) && (!tox_util_friend_can_correct_message_v2(tox, 0)))
@@ -2159,14 +2142,7 @@ void send_sync_msgs_of_friend__groupmsgs(Tox *tox)
     {
         if (i == 0)
         {
-            if (masterIsOnline == false)
-            {
-                dbg(LOGLEVEL_DEBUG, "ping_push_service:send_sync_msgs_of_friend__groupmsgs");
-                if (ping_push_service() == 1)
-                {
-                    ping_push_service();
-                }
-            }
+            ping_push_service_if_master_offline("send_sync_msgs_of_friend__groupmsgs");
         }
         uint32_t rawMsgSize2 = ((*pd)->wrappeddatahex->l) / 2;
         uint8_t raw_message2[rawMsgSize2 + 1];
@@ -2229,34 +2205,42 @@ static size_t curl_writefunc(void *ptr, size_t size, size_t nmemb, struct curl_s
 }
 
 /*
- * return: 0 --> ok
- *         1 --> error
+ * Ask the notification thread to send a push notification to the app of the master.
+ * The push itself is sent a little later by notification_thread_func().
  */
-int ping_push_service()
+void ping_push_service(void)
 {
     dbg(LOGLEVEL_DEBUG, "ping_push_service");
 
     if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_NONE)
     {
         dbg(LOGLEVEL_DEBUG, "ping_push_service:NOTIFICATION_METHOD NONE");
-        return 1;
+        return;
     }
 
     if (!NOTIFICATION__device_token)
     {
         dbg(LOGLEVEL_DEBUG, "ping_push_service: No NOTIFICATION__device_token");
-        return 1;
+        return;
     }
 
     if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
     {
         dbg(LOGLEVEL_DEBUG, "ping_push_service:NOTIFICATION_METHOD GOTIFY_UP");
         need_send_notification = 1;
-        return 1;
     }
-    else
+}
+
+/*
+ * The master gets new messages directly while he is online, so a push is only needed when he is offline.
+ * "caller" is the name of the calling function, for the log.
+ */
+void ping_push_service_if_master_offline(const char *caller)
+{
+    if (masterIsOnline == false)
     {
-        return 1;
+        dbg(LOGLEVEL_DEBUG, "ping_push_service:%s", caller);
+        ping_push_service();
     }
 }
 
@@ -2410,14 +2394,7 @@ static void group_message_callback(Tox *tox, uint32_t groupnumber, uint32_t peer
             return;
         } else {
 
-            if (masterIsOnline == false)
-            {
-                dbg(LOGLEVEL_DEBUG, "ping_push_service:group_message_callback");
-                if (ping_push_service() == 1)
-                {
-                    ping_push_service();
-                }
-            }
+            ping_push_service_if_master_offline("group_message_callback");
 
             char public_key_hex[tox_public_key_hex_size];
             CLEAR(public_key_hex);
@@ -3285,10 +3262,7 @@ int main(int argc, char *argv[])
         if (pl->items > 0)
         {
             dbg(LOGLEVEL_DEBUG, "ping_push_service:have_any_groupmessages");
-            if (ping_push_service() == 1)
-            {
-                ping_push_service();
-            }
+            ping_push_service();
         }
         orma_free_Group_messageList(pl);
     }
