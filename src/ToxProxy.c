@@ -1682,6 +1682,66 @@ void friend_sync_message_v2_cb(Tox *UNUSED(tox), uint32_t UNUSED(friend_number),
     dbg(LOGLEVEL_DEBUG, "enter friend_sync_message_v2_cb");
 }
 
+/*
+ * Save a message in the database. send_sync_msgs() sends it to the master later.
+ *
+ * sender_public_key_bin   who has sent the message, TOX_PUBLIC_KEY_SIZE bytes
+ * raw_message             the msgV2 data of the message
+ * mtype                   TOX_FILE_KIND_MESSAGEV2_SEND, TOX_FILE_KIND_MESSAGEV2_ANSWER or TOX_FILE_KIND_MESSAGEV2_ALTER
+ * msg_id_hex              the id of the message, as hex string
+ *
+ * return: true if the message is saved
+ */
+static bool save_message_for_master(const uint8_t *sender_public_key_bin, const uint8_t *raw_message,
+                                    size_t raw_message_len, uint32_t mtype, const char *msg_id_hex)
+{
+    char sender_public_key_hex[(TOX_PUBLIC_KEY_SIZE * 2) + 1];
+    CLEAR(sender_public_key_hex);
+    bin2upHex(sender_public_key_bin, TOX_PUBLIC_KEY_SIZE, sender_public_key_hex, sizeof(sender_public_key_hex));
+
+    // HINT: the master gets a "sync message". that is the message of the friend, wrapped together with the sender
+    uint32_t wrapped_len = tox_messagev2_size(raw_message_len, TOX_FILE_KIND_MESSAGEV2_SYNC, 0);
+    uint8_t *wrapped_message = calloc(1, wrapped_len);
+    if (wrapped_message == NULL)
+    {
+        return false;
+    }
+
+    uint8_t sync_id[TOX_PUBLIC_KEY_SIZE];
+    CLEAR(sync_id);
+    if (!tox_messagev2_sync_wrap(raw_message_len, sender_public_key_bin, mtype,
+                                 raw_message, 987, 775, wrapped_message, sync_id))
+    {
+        free(wrapped_message);
+        return false;
+    }
+
+    char sync_id_hex[(TOX_PUBLIC_KEY_SIZE * 2) + 1];
+    CLEAR(sync_id_hex);
+    bin2upHex(sync_id, TOX_PUBLIC_KEY_SIZE, sync_id_hex, sizeof(sync_id_hex));
+
+    Message *gm = orma_new_Message(o->db);
+    if (gm == NULL)
+    {
+        free(wrapped_message);
+        return false;
+    }
+
+    gm->pubkey = csb(sender_public_key_hex);
+    gm->datahex = bin_to_hex_csb(raw_message, raw_message_len);
+    gm->wrappeddatahex = bin_to_hex_csb(wrapped_message, wrapped_len);
+    gm->timstamp_recv = (uint32_t)get_unix_time();
+    gm->mtype = mtype;
+    gm->message_hashid = csb(msg_id_hex);
+    gm->message_sync_hashid = csb(sync_id_hex);
+    int64_t inserted_id = orma_insertIntoMessage(gm);
+    orma_free_Message(gm);
+    free(wrapped_message);
+
+    dbg(LOGLEVEL_DEBUG, "save_message_for_master: mtype=%d msg_id=%s inserted id: %lld", (int)mtype, msg_id_hex, (long long)inserted_id);
+    return (inserted_id >= 0);
+}
+
 void friend_read_receipt_message_v2_cb(Tox *tox, uint32_t friend_number, uint32_t ts_sec, const uint8_t *msgid)
 {
     char msgid2_str[tox_public_key_hex_size + 1];
@@ -1968,38 +2028,7 @@ void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_
 
     if (already_saved == 0)
     {
-        uint32_t wrapped_len = tox_messagev2_size(raw_message_len, TOX_FILE_KIND_MESSAGEV2_SYNC, 0);
-        uint8_t *wrapped_message = calloc(1, wrapped_len);
-        if (wrapped_message == NULL)
-        {
-            // no receipt, so the friend will send it again later
-            return;
-        }
-        uint8_t sync_id[TOX_PUBLIC_KEY_SIZE];
-        CLEAR(sync_id);
-        if (!tox_messagev2_sync_wrap(raw_message_len, public_key_bin, TOX_FILE_KIND_MESSAGEV2_ALTER,
-                                     raw_message, 987, 775, wrapped_message, sync_id))
-        {
-            free(wrapped_message);
-            return;
-        }
-        char sync_id_str[tox_public_key_hex_size + 1];
-        CLEAR(sync_id_str);
-        bin2upHex(sync_id, tox_public_key_size(), sync_id_str, tox_public_key_hex_size);
-
-        Message *gm = orma_new_Message(o->db);
-        gm->pubkey = csb(public_key_hex);
-        gm->datahex = bin_to_hex_csb(raw_message, raw_message_len);
-        gm->wrappeddatahex = bin_to_hex_csb(wrapped_message, wrapped_len);
-        gm->timstamp_recv = (uint32_t)get_unix_time();
-        gm->mtype = TOX_FILE_KIND_MESSAGEV2_ALTER;
-        gm->message_hashid = csb(msg_id_str);
-        gm->message_sync_hashid = csb(sync_id_str);
-        int64_t inserted_id = orma_insertIntoMessage(gm);
-        orma_free_Message(gm);
-        free(wrapped_message);
-        dbg(LOGLEVEL_DEBUG, "friend_correct_message_v2_cb: inserted id: %lld", (long long)inserted_id);
-        if (inserted_id < 0)
+        if (!save_message_for_master(public_key_bin, raw_message, raw_message_len, TOX_FILE_KIND_MESSAGEV2_ALTER, msg_id_str))
         {
             // no receipt, so the friend will send it again later
             return;
