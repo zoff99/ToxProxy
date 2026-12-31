@@ -2174,41 +2174,44 @@ void send_sync_msgs(Tox *tox)
     send_sync_msgs_of_friend__messages(tox);
 }
 
-struct curl_string {
-    char *ptr;
+// HINT: only the start of the answer of the push server is kept, it is only used for the log
+#define PUSH_ANSWER_MAX_LEN 1000
+
+struct push_answer
+{
+    char text[PUSH_ANSWER_MAX_LEN + 1];
     size_t len;
 };
 
-static void curl_init_string(struct curl_string *s)
+typedef enum PUSH_RESULT
 {
-    s->len = 0;
-    s->ptr = calloc(1, s->len + 1);
+    PUSH_RESULT_DONE = 0,     // the push server has answered. do not send again, or the server may be spammed
+    PUSH_RESULT_RETRY = 1,    // the push server could not be reached. try again
+    PUSH_RESULT_BACK_OFF = 2, // the push server got too many requests. wait a long time, then try again
+} PUSH_RESULT;
 
-    if (s->ptr == NULL)
+/*
+ * libcurl calls this function with the next part of the answer of the push server.
+ *
+ * return: the number of bytes that were handled. any other number makes libcurl stop the request
+ */
+static size_t curl_writefunc(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    struct push_answer *answer = (struct push_answer *)userdata;
+    const size_t data_len = size * nmemb;
+    const size_t free_space = PUSH_ANSWER_MAX_LEN - answer->len;
+    size_t copy_len = data_len;
+
+    if (copy_len > free_space)
     {
-        dbg(LOGLEVEL_ERROR, "malloc() failed");
-        exit(EXIT_FAILURE);
+        copy_len = free_space;
     }
 
-    s->ptr[0] = '\0';
-}
+    memcpy(answer->text + answer->len, ptr, copy_len);
+    answer->len = answer->len + copy_len;
+    answer->text[answer->len] = '\0';
 
-static size_t curl_writefunc(void *ptr, size_t size, size_t nmemb, struct curl_string *s)
-{
-    size_t new_len = s->len + size*nmemb;
-    s->ptr = realloc(s->ptr, new_len+1);
-
-    if (s->ptr == NULL)
-    {
-        dbg(LOGLEVEL_ERROR, "realloc() failed");
-        exit(EXIT_FAILURE);
-    }
-
-    memcpy(s->ptr+s->len, ptr, size*nmemb);
-    s->ptr[new_len] = '\0';
-    s->len = new_len;
-
-    return size*nmemb;
+    return data_len;
 }
 
 /*
@@ -2225,16 +2228,17 @@ void ping_push_service(void)
         return;
     }
 
-    if (!NOTIFICATION__device_token)
+    pthread_mutex_lock(&notification_mutex);
+    const bool have_token = (NOTIFICATION__device_token != NULL);
+    if (have_token)
+    {
+        need_send_notification = 1;
+    }
+    pthread_mutex_unlock(&notification_mutex);
+
+    if (!have_token)
     {
         dbg(LOGLEVEL_DEBUG, "ping_push_service: No NOTIFICATION__device_token");
-        return;
-    }
-
-    if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
-    {
-        dbg(LOGLEVEL_DEBUG, "ping_push_service:NOTIFICATION_METHOD GOTIFY_UP");
-        need_send_notification = 1;
     }
 }
 
@@ -2251,132 +2255,162 @@ void ping_push_service_if_master_offline(const char *caller)
     }
 }
 
-/* TODO: CHECK */
-static void *notification_thread_func(void *UNUSED(data))
+/*
+ * Send 1 push notification (an HTTP POST request) to the push server.
+ * "url" is the token that the app of the master has sent to the proxy.
+ */
+static PUSH_RESULT send_push_request(const char *url)
 {
-    uint64_t back_off_base_time = 0;
+    PUSH_RESULT result = PUSH_RESULT_RETRY;
 
-    while (notification_thread_stop == 0)
+    CURL *curl = curl_easy_init();
+    if (curl == NULL)
     {
-        if (need_send_notification == 1)
-        {
-            if (!NOTIFICATION__device_token)
-            {
-                // no notification token
-            }
-            else
-            {
-                if ((back_off_base_time == 0) || (current_time_monotonic_app() > back_off_base_time))
-                {
-                    if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
-                    {
-                        dbg(LOGLEVEL_DEBUG, "ping_push_service:NOTIFICATION_METHOD UNIFIEDPUSH");
-                        int result = 1;
-                        CURL *curl = NULL;
-                        CURLcode res = 0;
+        return result;
+    }
 
-                        size_t max_buf_len = strlen(NOTIFICATION__device_token) + 1;
+    struct push_answer answer;
+    CLEAR(answer);
 
-                        if (
-                            (max_buf_len <= strlen(NOTIFICATION_GOTIFY_UP_PREFIX))
-                            ||
-                            (strncmp(NOTIFICATION_GOTIFY_UP_PREFIX, NOTIFICATION__device_token, strlen(NOTIFICATION_GOTIFY_UP_PREFIX)) != 0)
-                        )
-                        {
-                            // HINT: token does not start with "https://"
-                        }
-                        else
-                        {
-                            char buf[max_buf_len + 1];
-                            memset(buf, 0, max_buf_len + 1);
-                            snprintf(buf, max_buf_len, "%s", NOTIFICATION__device_token);
-
-                            curl = curl_easy_init();
-
-                            if (curl)
-                            {
-                                struct curl_string s;
-                                curl_init_string(&s);
-
-    #ifdef WIN32
+#ifdef WIN32
     /*
     Starting with libcurl 7.71.0 it has the ability to use the Windows CA cert store
     when built to use OpenSSL.
     You then need to use the CURLOPT_SSL_OPTIONS option and set the correct
     bit in the bitmask: CURLSSLOPT_NATIVE_CA.
     */
+    dbg(LOGLEVEL_INFO, "setting CURLSSLOPT_NATIVE_CA on Windows platform");
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+    // WARNING: for some reason there are still issues with windows and CA store.
+    // so ne need to turn off SSL verification of certs :-(
+    // otherwise we get: "curl_easy_perform() failed: SSL peer certificate or SSH remote key was not OK"
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+#endif
 
-                                dbg(LOGLEVEL_INFO, "setting CURLSSLOPT_NATIVE_CA on Windows platform");
-                                curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
-                                // WARNING: for some reason there are still issues with windows and CA store.
-                                // so ne need to turn off SSL verification of certs :-(
-                                // otherwise we get: "curl_easy_perform() failed: SSL peer certificate or SSH remote key was not OK"
-                                curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    #endif
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "ping=1");
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Windows NT 6.1; rv:60.0) Gecko/20100101 Firefox/60.0");
 
-                                curl_easy_setopt(curl, CURLOPT_POSTFIELDS, "ping=1");
-                                curl_easy_setopt(curl, CURLOPT_URL, buf);
-                                curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Windows NT 6.1; rv:60.0) Gecko/20100101 Firefox/60.0");
+    struct curl_slist *headers_list = NULL;
+    // add webpush needed headers
+    headers_list = curl_slist_append(headers_list, "TTL: 18000"); // 5 hours in seconds
+    headers_list = curl_slist_append(headers_list, "Content-Encoding: aes128gcm");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers_list);
 
-                                struct curl_slist *headers_list = NULL;
-                                // add webpush needed headers
-                                headers_list = curl_slist_append(headers_list, "TTL: 18000"); // 5 hours in seconds
-                                headers_list = curl_slist_append(headers_list, "Content-Encoding: aes128gcm");
-                                curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers_list);
+    dbg(LOGLEVEL_DEBUG, "request=%s", url);
 
-                                dbg(LOGLEVEL_DEBUG, "request=%s", buf);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_writefunc);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &answer);
 
-                                curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_writefunc);
-                                curl_easy_setopt(curl, CURLOPT_WRITEDATA, &s);
+    const CURLcode res = curl_easy_perform(curl);
 
-                                res = curl_easy_perform(curl);
+    if (res != CURLE_OK)
+    {
+        dbg(LOGLEVEL_DEBUG, "curl_easy_perform() failed: %s", curl_easy_strerror(res));
+    }
+    else
+    {
+        long http_code = 0;
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
 
-                                if (res != CURLE_OK)
-                                {
-                                    dbg(LOGLEVEL_DEBUG, "curl_easy_perform() failed: %s", curl_easy_strerror(res));
-                                }
-                                else
-                                {
-                                    long http_code = 0;
-                                    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-                                    if ((http_code < 300) && (http_code > 199))
-                                    {
-                                        dbg(LOGLEVEL_DEBUG, "server_answer:OK:CURLINFO_RESPONSE_CODE=%ld, %s", http_code, s.ptr);
-                                        result = 0;
-                                    }
-                                    else if (http_code == 429) // "Too Many Requests"
-                                    {
-                                        back_off_base_time = current_time_monotonic_app() + TWO_HOURS_IN_MILLIS;
-                                        dbg(LOGLEVEL_DEBUG, "server_answer:Too Many Requests:backing off for 2 hours ...");
-                                        usleep_usec(1000L * (uint64_t)TWO_HOURS_IN_MILLIS); // sleep 2 hours
-                                    }
-                                    else
-                                    {
-                                        dbg(LOGLEVEL_DEBUG, "server_answer:ERROR:CURLINFO_RESPONSE_CODE=%ld, %s", http_code, s.ptr);
-                                        result = 0; // do not retry, or the server may be spammed
-                                    }
-                                    free(s.ptr);
-                                    s.ptr = NULL;
-                                }
+        if ((http_code < 300) && (http_code > 199))
+        {
+            dbg(LOGLEVEL_DEBUG, "server_answer:OK:CURLINFO_RESPONSE_CODE=%ld, %s", http_code, answer.text);
+            result = PUSH_RESULT_DONE;
+        }
+        else if (http_code == 429) // "Too Many Requests"
+        {
+            dbg(LOGLEVEL_DEBUG, "server_answer:Too Many Requests:backing off for 2 hours ...");
+            result = PUSH_RESULT_BACK_OFF;
+        }
+        else
+        {
+            dbg(LOGLEVEL_DEBUG, "server_answer:ERROR:CURLINFO_RESPONSE_CODE=%ld, %s", http_code, answer.text);
+            result = PUSH_RESULT_DONE;
+        }
+    }
 
-                                curl_slist_free_all(headers_list);
-                                curl_easy_cleanup(curl);
-                            }
+    curl_slist_free_all(headers_list);
+    curl_easy_cleanup(curl);
 
-                            if (result == 0)
-                            {
-                                need_send_notification = 0;
-                            }
-                        }
-                    }
-                }
+    return result;
+}
+
+/*
+ * return: a copy of the push token (the caller has to free it), or NULL if there is no token
+ */
+static char *copy_device_token(void)
+{
+    char *token_copy = NULL;
+
+    pthread_mutex_lock(&notification_mutex);
+    if (NOTIFICATION__device_token != NULL)
+    {
+        const size_t len = strlen(NOTIFICATION__device_token);
+        token_copy = calloc(1, len + 1);
+        if (token_copy != NULL)
+        {
+            memcpy(token_copy, NOTIFICATION__device_token, len);
+        }
+    }
+    pthread_mutex_unlock(&notification_mutex);
+
+    return token_copy;
+}
+
+/*
+ * This thread sends the push notifications, so that a slow push server does not block the main thread.
+ * ping_push_service() sets need_send_notification, and this thread checks it every 500 ms.
+ */
+static void *notification_thread_func(void *UNUSED(data))
+{
+    uint64_t back_off_base_time = 0;
+
+    while (true)
+    {
+        pthread_mutex_lock(&notification_mutex);
+        const bool stop_thread = (notification_thread_stop != 0);
+        const bool push_wanted = (need_send_notification == 1);
+        pthread_mutex_unlock(&notification_mutex);
+
+        if (stop_thread)
+        {
+            break;
+        }
+
+        const bool back_off_is_over = (back_off_base_time == 0) || (current_time_monotonic_app() > back_off_base_time);
+        char *token = NULL;
+
+        if (push_wanted && back_off_is_over && (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH))
+        {
+            token = copy_device_token();
+        }
+
+        // HINT: a token that does not start with "https://" is not used
+        if ((token != NULL) && (strncmp(NOTIFICATION_GOTIFY_UP_PREFIX, token, strlen(NOTIFICATION_GOTIFY_UP_PREFIX)) == 0))
+        {
+            dbg(LOGLEVEL_DEBUG, "ping_push_service:NOTIFICATION_METHOD UNIFIEDPUSH");
+            const PUSH_RESULT result = send_push_request(token);
+
+            if (result == PUSH_RESULT_DONE)
+            {
+                pthread_mutex_lock(&notification_mutex);
+                need_send_notification = 0;
+                pthread_mutex_unlock(&notification_mutex);
+            }
+            else if (result == PUSH_RESULT_BACK_OFF)
+            {
+                back_off_base_time = current_time_monotonic_app() + TWO_HOURS_IN_MILLIS;
+                usleep_usec(1000L * (uint64_t)TWO_HOURS_IN_MILLIS); // sleep 2 hours
             }
         }
+
+        free(token);
         usleep_usec(1000 * 500); // sleep 500 ms
     }
 
     dbg(LOGLEVEL_INFO, "Notification:Clean thread exit!");
-    pthread_exit(0);
+    return NULL;
 }
 
 // HINT: a saved group message starts with the public key of the peer as uppercase hex
@@ -3195,8 +3229,10 @@ int main(int argc, char *argv[])
 
 #if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
     curl_global_init(CURL_GLOBAL_ALL);
+    pthread_mutex_lock(&notification_mutex);
     need_send_notification = 0;
     notification_thread_stop = 0;
+    pthread_mutex_unlock(&notification_mutex);
 
     if (pthread_create(&notification_thread, NULL, notification_thread_func, (void *)NULL) != 0)
     {
@@ -3417,7 +3453,9 @@ int main(int argc, char *argv[])
 #endif
 
 #if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
+    pthread_mutex_lock(&notification_mutex);
     notification_thread_stop = 1;
+    pthread_mutex_unlock(&notification_mutex);
     pthread_join(notification_thread, NULL);
 
     curl_global_cleanup();
