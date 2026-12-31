@@ -2221,6 +2221,15 @@ static void handle_friend_pubkey_packet(Tox *tox, const uint8_t *data, size_t le
 
     // Mark this friend as seen in the current sync session
     db_mark_friend_as_seen(public_key_hex);
+
+    // HINT: in a sync the master sends his groups first and then his friends. the sync must not
+    //       end while the friends are still coming in, or they would count as missing.
+    //       a friend key does NOT start a sync: the apps also send a single key when one friend
+    //       comes online, and that must not make all other friends and groups look missing
+    if (g_sync_state == SYNC_RECEIVING)
+    {
+        g_last_received_time = time(NULL);
+    }
 }
 
 /*
