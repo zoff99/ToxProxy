@@ -1956,7 +1956,7 @@ void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_m
             // send back an ACK, that toxproxy has received the message
             if (raw_message_len >= TOX_PUBLIC_KEY_SIZE)
             {
-                uint8_t *msgid_acked = calloc(1, TOX_PUBLIC_KEY_SIZE);
+                uint8_t msgid_acked[TOX_PUBLIC_KEY_SIZE];
                 memcpy(msgid_acked, raw_message, TOX_PUBLIC_KEY_SIZE);
 
                 char msgid_acked_str[tox_public_key_hex_size + 1];
