@@ -1948,84 +1948,126 @@ void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_
     tox_util_friend_send_msg_receipt_v2(tox, friend_number, msg_id, 0);
 }
 
+// HINT: packets with this id belong to toxutil (CAP_PACKET_ID in toxutil.c), they are ignored here
+#define TOXUTIL_CAPABILITIES_PACKET_ID 170
+
+/*
+ * The master has sent the push notification token (an URL) of his app. Byte 0 is the packet id, the rest is the token.
+ */
+static void handle_notification_token_packet(const uint8_t *data, size_t length)
+{
+    if ((length <= NOTI__device_token_min_len) || (length >= NOTI__device_token_max_len))
+    {
+        return;
+    }
+
+    // HINT: the token has (length - 1) bytes, and 1 more byte is needed for the NULL terminator
+    char *token = calloc(1, length);
+    if (token == NULL)
+    {
+        return;
+    }
+    memcpy(token, (data + 1), (length - 1));
+
+    dbg(LOGLEVEL_DEBUG, "CONTROL_PROXY_MESSAGE_TYPE_NOTIFICATION_TOKEN: %s", token);
+    fprintf(stderr, "received token:%s\n", token);
+    add_token(token);
+    free(token);
+    read_token_from_db();
+}
+
+/*
+ * The master has sent the public key of one of his friends. The proxy adds that friend, so it can get his messages.
+ */
+static void handle_friend_pubkey_packet(Tox *tox, const uint8_t *data, size_t length)
+{
+    if (length != (TOX_PUBLIC_KEY_SIZE + 1))
+    {
+        dbg(LOGLEVEL_WARN, "received ControlProxyMessageType_pubKey message with wrong size");
+        return;
+    }
+
+    const uint8_t *public_key = data + 1;
+    tox_friend_add_norequest(tox, public_key, NULL);
+    updateToxSavedata(tox);
+
+    char public_key_hex[(TOX_PUBLIC_KEY_SIZE * 2) + 1];
+    CLEAR(public_key_hex);
+    bin2upHex(public_key, TOX_PUBLIC_KEY_SIZE, public_key_hex, sizeof(public_key_hex));
+    update_friend_timestamp_in_db(public_key_hex, tox_public_key_hex_size_without_null_termin, timestamp_now());
+    dbg(LOGLEVEL_DEBUG, "added friend of my master (norequest) with pubkey: %s", public_key_hex);
+
+    // Mark this friend as seen in the current sync session
+    db_mark_friend_as_seen(public_key_hex);
+}
+
+/*
+ * The master has sent the id of one of his groups. It is used to find groups that the master has left.
+ */
+static void handle_group_id_packet(const uint8_t *data, size_t length)
+{
+    if (length != (TOX_GROUP_CHAT_ID_SIZE + 1))
+    {
+        dbg(LOGLEVEL_WARN, "received ControlProxyMessageType_groupId message with wrong size");
+        return;
+    }
+
+    const uint8_t *group_id = data + 1;
+    char group_id_hex[(TOX_GROUP_CHAT_ID_SIZE * 2) + 1];
+    CLEAR(group_id_hex);
+    bin2upHex(group_id, TOX_GROUP_CHAT_ID_SIZE, group_id_hex, sizeof(group_id_hex));
+    update_group_timestamp_in_db(group_id_hex, tox_group_key_hex_size_without_null_termin, timestamp_now());
+    dbg(LOGLEVEL_DEBUG, "update group timestamp of groupid: %s", group_id_hex);
+    on_group_id_received(group_id_hex);
+}
+
+/*
+ * The master controls the proxy with lossless packets. Byte 0 is the type of the packet.
+ * Packets from anybody else are ignored.
+ */
 void friend_lossless_packet_cb(Tox *tox, uint32_t friend_number, const uint8_t *data, size_t length, void *UNUSED(user_data))
 {
     dbg(LOGLEVEL_DEBUG, "enter friend_lossless_packet_cb");
 
-    if (length == 0) {
+    if ((data == NULL) || (length == 0))
+    {
         dbg(LOGLEVEL_DEBUG, "received empty lossless package!");
         return;
     }
 
-    if (!is_master_friendnumber(tox, friend_number)) {
-        if (data[0] != 170)
+    if (!is_master_friendnumber(tox, friend_number))
+    {
+        if (data[0] != TOXUTIL_CAPABILITIES_PACKET_ID)
         {
-            if (length > 0)
-            {
-                dbg(LOGLEVEL_DEBUG, "received lossless package from somebody who's not master! : id=%d", (int)data[0]);
-            }
-            else
-            {
-                dbg(LOGLEVEL_DEBUG, "received lossless package from somebody who's not master!");
-            }
+            dbg(LOGLEVEL_DEBUG, "received lossless package from somebody who's not master! : id=%d", (int)data[0]);
         }
         return;
     }
 
-    if (data[0] == CONTROL_PROXY_MESSAGE_TYPE_PROXY_KILL_SWITCH) {
-        killSwitch();
-    } else if (data[0] == CONTROL_PROXY_MESSAGE_TYPE_NOTIFICATION_TOKEN) {
-        if ((length > NOTI__device_token_min_len) && (length < NOTI__device_token_max_len))
-        {
-            // sqltoken
-            dbg(LOGLEVEL_DEBUG, "received CONTROL_PROXY_MESSAGE_TYPE_NOTIFICATION_TOKEN message");
-            char* tmp = calloc(1, (length + 1));
-            memcpy(tmp, (data + 1), (length - 1));
-            dbg(LOGLEVEL_DEBUG, "CONTROL_PROXY_MESSAGE_TYPE_NOTIFICATION_TOKEN: %s", tmp);
-            fprintf(stderr, "received token:%s\n", tmp);
-            // save notification token to file
-            add_token(tmp);
-            free(tmp);
-            read_token_from_db();
-        }
-        return;
-    } else if (data[0] == CONTROL_PROXY_MESSAGE_TYPE_FRIEND_PUBKEY_FOR_PROXY) {
-        if (length != tox_public_key_size() + 1) {
-            dbg(LOGLEVEL_WARN, "received ControlProxyMessageType_pubKey message with wrong size");
-            return;
-        }
+    switch (data[0])
+    {
+        case CONTROL_PROXY_MESSAGE_TYPE_PROXY_KILL_SWITCH:
+            killSwitch();
+            break;
 
-        const uint8_t *public_key = data + 1;
-        tox_friend_add_norequest(tox, public_key, NULL);
-        updateToxSavedata(tox);
-        char public_key_hex[tox_public_key_hex_size];
-        CLEAR(public_key_hex);
-        bin2upHex(public_key, tox_public_key_size(), public_key_hex, tox_public_key_hex_size);
-        update_friend_timestamp_in_db(public_key_hex, tox_public_key_hex_size_without_null_termin, timestamp_now());
-        dbg(LOGLEVEL_DEBUG, "added friend of my master (norequest) with pubkey: %s", public_key_hex);
-        // Mark this friend as seen in the current sync session
-        db_mark_friend_as_seen(public_key_hex);
-        dbg(LOGLEVEL_DEBUG, "db_mark_friend_as_seen for friend: %s", public_key_hex);
+        case CONTROL_PROXY_MESSAGE_TYPE_NOTIFICATION_TOKEN:
+            handle_notification_token_packet(data, length);
+            break;
 
-    } else if (data[0] == CONTROL_PROXY_MESSAGE_TYPE_GROUP_ID_FOR_PROXY) {
-        if (length != (TOX_GROUP_CHAT_ID_SIZE) + 1) {
-            dbg(LOGLEVEL_WARN, "received ControlProxyMessageType_groupId message with wrong size");
-            return;
-        }
+        case CONTROL_PROXY_MESSAGE_TYPE_FRIEND_PUBKEY_FOR_PROXY:
+            handle_friend_pubkey_packet(tox, data, length);
+            break;
 
-        const uint8_t *public_key = data + 1;
-        char public_key_hex[tox_public_key_hex_size];
-        CLEAR(public_key_hex);
-        bin2upHex(public_key, tox_public_key_size(), public_key_hex, tox_public_key_hex_size);
-        update_group_timestamp_in_db(public_key_hex, tox_public_key_hex_size_without_null_termin, timestamp_now());
-        dbg(LOGLEVEL_DEBUG, "update group timestamp of groupid: %s", public_key_hex);
-        on_group_id_received(public_key_hex);
-        dbg(LOGLEVEL_DEBUG, "on_group_id_received for groupid: %s", public_key_hex);
+        case CONTROL_PROXY_MESSAGE_TYPE_GROUP_ID_FOR_PROXY:
+            handle_group_id_packet(data, length);
+            break;
 
-    } else if (data[0] == 170) {
-        // toxutil.c CAP_PACKET_ID
-    } else {
-        dbg(LOGLEVEL_INFO, "received unexpected ControlProxyMessageType:id=%d", (int)data[0]);
+        case TOXUTIL_CAPABILITIES_PACKET_ID:
+            break;
+
+        default:
+            dbg(LOGLEVEL_INFO, "received unexpected ControlProxyMessageType:id=%d", (int)data[0]);
+            break;
     }
 }
 
