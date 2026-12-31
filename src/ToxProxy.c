@@ -826,34 +826,28 @@ unsigned int char_to_int(char c)
     return -1;
 }
 
+/*
+ * Run one of the optional helper scripts. It is no error when the script is missing or fails.
+ */
+static void run_shell_cmd(const char *cmd)
+{
+    const int result = system(cmd);
+    (void)result;
+}
+
 void on_start()
 {
-    char *cmd_str = calloc(1, 1000);
-    snprintf(cmd_str, 999, "%s", shell_cmd__onstart);
-
-    if (system(cmd_str)) {}
-
-    free(cmd_str);
+    run_shell_cmd(shell_cmd__onstart);
 }
 
 void on_online()
 {
-    char *cmd_str = calloc(1, 1000);
-    snprintf(cmd_str, 999, "%s", shell_cmd__ononline);
-
-    if (system(cmd_str)) {}
-
-    free(cmd_str);
+    run_shell_cmd(shell_cmd__ononline);
 }
 
 void on_offline()
 {
-    char *cmd_str = calloc(1, 1000);
-    snprintf(cmd_str, 999, "%s", shell_cmd__onoffline);
-
-    if (system(cmd_str)) {}
-
-    free(cmd_str);
+    run_shell_cmd(shell_cmd__onoffline);
 
     // if we go offline, immediately bootstrap again. maybe we can go online faster
     // set last online timestamp into the past
