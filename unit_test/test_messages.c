@@ -146,9 +146,7 @@ static bool test_master_command_add_friend(void)
     friend_message_v2_cb(t_tox, 0, raw, raw_len);
     free(raw);
     T_ASSERT_INT_EQ(tox_self_get_friend_list_size(t_tox), 3, "friend added in tox");
-    // HINT: the master and the new friend. the friend from the control packet is only put into
-    //       the database at the next start of the proxy, by add_all_friends_to_db()
-    T_ASSERT_INT_EQ(t_count_friends(), 2, "friend added in the database");
+    T_ASSERT_INT_EQ(t_count_friends(), 3, "friend added in the database");
     T_ASSERT_INT_EQ(t_count_messages(), 0, "a command of the master is not saved as message");
 
     // HINT: a key that is not hex adds nobody

@@ -244,6 +244,104 @@ static bool test_damaged_rows_are_removed(void)
     return true;
 }
 
+static bool test_friend_from_packet_is_in_db_at_once(void)
+{
+    T_ASSERT_TRUE(t_env_start(), "test environment");
+    t_add_master();
+    T_ASSERT_INT_EQ(t_count_friends(), 1, "only the master at the start");
+
+    // HINT: no restart of the proxy and no add_all_friends_to_db() here
+    T_ASSERT_INT_EQ(t_add_friend(0x22), 1, "friend added in tox");
+    T_ASSERT_INT_EQ(t_count_friends(), 2, "the friend has a row in the database at once");
+    T_ASSERT_INT_EQ(query_int("select is_master from Friend where pubkey like '22%'"), 0, "he is not the master");
+    T_ASSERT_INT_EQ(query_int("select sync_seen from Friend where pubkey like '22%'"), 1, "he is marked as seen");
+
+    // HINT: the same key again (the apps send it every time the friend comes online) adds no second row
+    T_ASSERT_INT_EQ(t_add_friend(0x22), 1, "still friend 1");
+    T_ASSERT_INT_EQ(t_count_friends(), 2, "still 2 rows");
+
+    // HINT: the own key of the proxy can not be a friend. it must not get a row
+    uint8_t packet[TOX_PUBLIC_KEY_SIZE + 1];
+    packet[0] = CONTROL_PROXY_MESSAGE_TYPE_FRIEND_PUBKEY_FOR_PROXY;
+    tox_self_get_public_key(t_tox, packet + 1);
+    friend_lossless_packet_cb(t_tox, 0, packet, sizeof(packet), NULL);
+    T_ASSERT_INT_EQ(t_count_friends(), 2, "no row for a key that is no friend");
+
+    t_env_stop();
+    return true;
+}
+
+static bool test_friend_from_packet_is_removed_without_restart(void)
+{
+    T_ASSERT_TRUE(t_env_start(), "test environment");
+    t_add_master();
+    T_ASSERT_INT_EQ(t_add_friend(0x22), 1, "friend 0x22");
+    T_ASSERT_INT_EQ(t_add_friend(0x33), 2, "friend 0x33");
+
+    // HINT: the master has dropped friend 0x33, and sends only 0x22 from now on
+    run_one_sync(true, false);
+    T_ASSERT_INT_EQ(tox_self_get_friend_list_size(t_tox), 3, "still there after 1 missed sync");
+    run_one_sync(true, false);
+    T_ASSERT_INT_EQ(tox_self_get_friend_list_size(t_tox), 2, "0x33 is removed from tox after 2 missed syncs");
+    T_ASSERT_INT_EQ(t_count_friends(), 2, "and from the database");
+    T_ASSERT_INT_EQ(query_int("select count(*) from Friend where pubkey like '22%'"), 1, "0x22 is kept");
+
+    t_env_stop();
+    return true;
+}
+
+static bool test_single_friend_key_does_not_start_a_sync(void)
+{
+    T_ASSERT_TRUE(start_with_friends_and_group(), "test environment");
+
+    // HINT: the apps send the key of 1 friend whenever that friend comes online. that is no sync.
+    //       if it were one, all other friends and all groups would look missing each time
+    for (int i = 0; i < 5; i++)
+    {
+        t_add_friend(0x22);
+        T_ASSERT_INT_EQ(g_sync_state, SYNC_IDLE, "a single friend key starts no sync");
+        g_last_received_time = time(NULL) - SYNC_TIMEOUT_SEC - 1;
+        check_sync_timeout(t_tox);
+    }
+
+    T_ASSERT_INT_EQ(query_int("select sum(missed_sync_count) from Friend"), 0, "no friend was counted as missing");
+    T_ASSERT_INT_EQ(query_int("select sum(missed_sync_count) from \"Group\""), 0, "no group was counted as missing");
+    T_ASSERT_INT_EQ(tox_self_get_friend_list_size(t_tox), 3, "all friends are still there");
+    T_ASSERT_INT_EQ(tox_group_get_number_groups(t_tox), 1, "the group is still there");
+
+    t_env_stop();
+    return true;
+}
+
+static bool test_friend_keys_keep_the_sync_open(void)
+{
+    T_ASSERT_TRUE(start_with_friends_and_group(), "test environment");
+
+    // HINT: the master sends a group id, that starts the sync
+    on_group_id_received("4444444444444444444444444444444444444444444444444444444444444444");
+    T_ASSERT_INT_EQ(g_sync_state, SYNC_RECEIVING, "sync is running");
+
+    // HINT: the last group id is long ago, but a friend key has just come in. the sync is not over
+    g_last_received_time = time(NULL) - SYNC_TIMEOUT_SEC - 1;
+    t_add_friend(0x22);
+    check_sync_timeout(t_tox);
+    T_ASSERT_INT_EQ(g_sync_state, SYNC_RECEIVING, "a friend key keeps the sync open");
+
+    g_last_received_time = time(NULL) - SYNC_TIMEOUT_SEC - 1;
+    t_add_friend(0x33);
+    check_sync_timeout(t_tox);
+    T_ASSERT_INT_EQ(g_sync_state, SYNC_RECEIVING, "the next friend key too");
+
+    // HINT: now nothing comes anymore, and the sync ends. both friends were seen
+    g_last_received_time = time(NULL) - SYNC_TIMEOUT_SEC - 1;
+    check_sync_timeout(t_tox);
+    T_ASSERT_INT_EQ(g_sync_state, SYNC_IDLE, "sync is over");
+    T_ASSERT_INT_EQ(query_int("select sum(missed_sync_count) from Friend"), 0, "no friend was counted as missing");
+
+    t_env_stop();
+    return true;
+}
+
 int main(void)
 {
     TEST_SUITE("sync aging");
@@ -254,6 +352,10 @@ int main(void)
     RUN_TEST(test_group_is_left_after_two_missed_syncs);
     RUN_TEST(test_group_in_sync_is_kept);
     RUN_TEST(test_damaged_rows_are_removed);
+    RUN_TEST(test_friend_from_packet_is_in_db_at_once);
+    RUN_TEST(test_friend_from_packet_is_removed_without_restart);
+    RUN_TEST(test_single_friend_key_does_not_start_a_sync);
+    RUN_TEST(test_friend_keys_keep_the_sync_open);
     SUITE_END();
     return test_summary("sync aging");
 }
