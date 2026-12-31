@@ -2750,11 +2750,21 @@ static void make_random_peer_name(char *name, size_t name_size)
 }
 
 /*
- * A friend has invited the proxy into a group. The proxy joins with a random name.
+ * The master has invited the proxy into a group. The proxy joins with a random name.
+ *
+ * HINT: the invite comes over the friend connection, so "friend_number" tells who has sent it.
+ *       only the master may put the proxy into a group. inside of a group the proxy can not tell
+ *       which peer the master is, so this is the only place where that can be checked.
  */
 static void group_invite_cb(Tox *tox, uint32_t friend_number, const uint8_t *invite_data, size_t length,
                             const uint8_t *UNUSED(group_name), size_t UNUSED(group_name_length), void *UNUSED(user_data))
 {
+    if (!is_master_friendnumber(tox, friend_number))
+    {
+        dbg(LOGLEVEL_WARN, "received group invite from somebody who's not master!:fnum=%d", friend_number);
+        return;
+    }
+
     char new_peer_name[RANDOM_PEER_NAME_SIZE];
     CLEAR(new_peer_name);
     make_random_peer_name(new_peer_name, sizeof(new_peer_name));
