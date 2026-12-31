@@ -3050,6 +3050,133 @@ static void log_capabilities(void)
 }
 
 /*
+ * At startup: if there are still group messages for the master in the database, wake up his app.
+ */
+static void ping_push_service_if_group_messages_wait(void)
+{
+    Group_message *p = orma_selectFromGroup_message(o->db);
+    if (p == NULL)
+    {
+        return;
+    }
+
+    if (p->count(p) > 0)
+    {
+        dbg(LOGLEVEL_DEBUG, "ping_push_service:have_any_groupmessages");
+        ping_push_service();
+    }
+}
+
+static void print_toxid_banner(const char *toxid_hex)
+{
+    fprintf(stdout, "#############################################################\n");
+    fprintf(stdout, "#############################################################\n");
+    fprintf(stdout, "\n");
+    fprintf(stdout, "ToxID:%s\n", toxid_hex);
+    fprintf(stdout, "\n");
+    fprintf(stdout, "#############################################################\n");
+    fprintf(stdout, "#############################################################\n");
+}
+
+// HINT: 1 loop takes a bit more than 20 ms, so this is about every 20 seconds
+#define STARTUP_LOOPS_UNTIL_BOOTSTRAP (50 * 20)
+#define STARTUP_MAX_BOOTSTRAP_TRIES 2
+
+/*
+ * Run tox until it is online. While it is not online, bootstrap again about every 20 seconds.
+ * After STARTUP_MAX_BOOTSTRAP_TRIES tries the waiting ends anyway, and the main loop bootstraps again later.
+ */
+static void wait_until_online(Tox *tox, const char *toxid_hex)
+{
+    const time_t start_time = time(NULL);
+    long long loop_counter = 0;
+    int tries = 0;
+
+    while (true)
+    {
+        tox_iterate(tox, NULL);
+        mid_iterate(g_mid_state, tox);
+        usleep_usec(tox_iteration_interval(tox) * 1000);
+
+        if (tox_self_get_connection_status(tox) != TOX_CONNECTION_NONE)
+        {
+            dbg(LOGLEVEL_INFO, "Tox online, took %llu seconds", (unsigned long long)(time(NULL) - start_time));
+            break;
+        }
+
+        c_sleep(20);
+        loop_counter++;
+
+        if (loop_counter > STARTUP_LOOPS_UNTIL_BOOTSTRAP)
+        {
+            tries++;
+            loop_counter = 0;
+            dbg(LOGLEVEL_WARN, "Tox NOT online yet, (startup) bootstrapping again ...");
+            bootstrap(tox);
+
+            if (tries >= STARTUP_MAX_BOOTSTRAP_TRIES)
+            {
+                dbg(LOGLEVEL_WARN, "Tox NOT online for a long time, breaking bootstrap loop and starting iteration anyway.");
+                break;
+            }
+        }
+    }
+
+    print_toxid_banner(toxid_hex);
+}
+
+// HINT: this is only an approximation
+#define RETRY_SYNC_EVERY_X_SECONDS 20
+
+/*
+ * The main loop. It runs until the program is stopped with SIGINT (Ctrl+C).
+ */
+static void run_main_loop(Tox *tox)
+{
+    uint64_t loop_counter = 0;
+
+    while (tox_loop_running)
+    {
+        tox_iterate(tox, NULL);
+        mid_iterate(g_mid_state, tox);
+        usleep_usec(tox_iteration_interval(tox) * 1000);
+
+        if ((masterIsOnline == true) && (loop_counter % (20 * RETRY_SYNC_EVERY_X_SECONDS) == 0))
+        {
+            send_sync_msgs(tox);
+        }
+
+        // TODO: this is just to make sure stuff is saved
+        //       make it better!
+        if (loop_counter % 30000 == 0)
+        {
+            updateToxSavedata(tox);
+        }
+
+        loop_counter++;
+
+        // check if we are offline for a while
+        // TODO: my_last_online_ts is in seconds, so "* 1000" makes this wait much longer than
+        //       BOOTSTRAP_AFTER_OFFLINE_SECS seconds. on_offline() does the same. check if that is wanted
+        if (my_connection_status == TOX_CONNECTION_NONE)
+        {
+            if ((my_last_online_ts + (BOOTSTRAP_AFTER_OFFLINE_SECS * 1000)) < timestamp_now())
+            {
+                // then bootstap again
+                dbg(LOGLEVEL_INFO, "Tox NOT online, bootstrapping again ...");
+                bootstrap(tox);
+                // reset timestamp, that we do not bootstrap on every tox_iterate() loop
+                my_last_online_ts = timestamp_now();
+            }
+        }
+
+        check_sync_timeout(tox);
+    }
+
+    fprintf(stderr, "main loop was stopped, pid=%d\n", (int)getpid());
+}
+
+/*
  * Tell tox which function to call for which event.
  */
 static void register_tox_callbacks(Tox *tox)
@@ -3361,77 +3488,9 @@ int main(int argc, char *argv[])
 
     updateToxSavedata(tox);
 
-    {
-        Group_message *p = orma_selectFromGroup_message(o->db);
-        Group_messageList *pl = p->toList(p);
-        // dbg(LOGLEVEL_DEBUG, "pl->items=%lld", (long long)pl->items);
-        if (pl->items > 0)
-        {
-            dbg(LOGLEVEL_DEBUG, "ping_push_service:have_any_groupmessages");
-            ping_push_service();
-        }
-        orma_free_Group_messageList(pl);
-    }
+    ping_push_service_if_group_messages_wait();
 
-
-
-    long long unsigned int cur_time = time(NULL);
-    long long loop_counter = 0;
-    int max_tries = 2;
-
-    int try = 0;
-
-    uint8_t off = 1;
-
-    while (1) {
-        tox_iterate(tox, NULL);
-        mid_iterate(g_mid_state, tox);
-        usleep_usec(tox_iteration_interval(tox) * 1000);
-
-
-        if (tox_self_get_connection_status(tox) && off) {
-            dbg(LOGLEVEL_INFO, "Tox online, took %llu seconds", time(NULL) - cur_time);
-
-            fprintf(stdout, "#############################################################\n");
-            fprintf(stdout, "#############################################################\n");
-            fprintf(stdout, "\n");
-            fprintf(stdout, "ToxID:%s\n", toxid_hbuf);
-            fprintf(stdout, "\n");
-            fprintf(stdout, "#############################################################\n");
-            fprintf(stdout, "#############################################################\n");
-
-            off = 0;
-            break;
-        }
-
-        c_sleep(20);
-        loop_counter++;
-
-        if (loop_counter > (50 * 20)) {
-            try++;
-
-            loop_counter = 0;
-            // if not yet online, bootstrap every 20 seconds
-            dbg(LOGLEVEL_WARN, "Tox NOT online yet, (startup) bootstrapping again ...");
-            bootstrap(tox);
-
-            if (try >= max_tries) {
-                    dbg(LOGLEVEL_WARN, "Tox NOT online for a long time, breaking bootstrap loop and starting iteration anyway.");
-
-                    fprintf(stdout, "#############################################################\n");
-                    fprintf(stdout, "#############################################################\n");
-                    fprintf(stdout, "\n");
-                    fprintf(stdout, "ToxID:%s\n", toxid_hbuf);
-                    fprintf(stdout, "\n");
-                    fprintf(stdout, "#############################################################\n");
-                    fprintf(stdout, "#############################################################\n");
-
-                    // break the loop and start anyway
-                    // we will bootstrap again later if we are not online every few seconds
-                    break;
-                }
-        }
-    }
+    wait_until_online(tox, toxid_hbuf);
 
     tox_loop_running = 1;
     signal(SIGINT, sigint_handler);
@@ -3439,63 +3498,7 @@ int main(int argc, char *argv[])
     pthread_setname_np(pthread_self(), "t_main");
 #endif
 
-    int i = 0;
-
-    while (tox_loop_running) {
-        tox_iterate(tox, NULL);
-        mid_iterate(g_mid_state, tox);
-        usleep_usec(tox_iteration_interval(tox) * 1000);
-        // usleep_usec(50 * 1000);
-
-// HINT: this is only an approximation
-#define RETRY_SYNC_EVERY_X_SECONDS 20
-
-        if ((masterIsOnline == true) && (i % (20 * RETRY_SYNC_EVERY_X_SECONDS) == 0)) {
-            send_sync_msgs(tox);
-        }
-
-        // TODO: this is just to make sure stuff is saved
-        //       make it better!
-        if (i % 30000 == 0) {
-            updateToxSavedata(tox);
-        }
-
-        i++;
-
-        // check if we are offline for a while (more than 30 seconds)
-        int am_i_online = 0;
-
-        switch (my_connection_status) {
-            case TOX_CONNECTION_NONE:
-                break;
-
-            case TOX_CONNECTION_TCP:
-                am_i_online = 1;
-                break;
-
-            case TOX_CONNECTION_UDP:
-                am_i_online = 1;
-                break;
-
-            default:
-                break;
-        }
-
-        if (am_i_online == 0) {
-            if ((my_last_online_ts + (BOOTSTRAP_AFTER_OFFLINE_SECS * 1000)) < timestamp_now()) {
-                // then bootstap again
-                dbg(LOGLEVEL_INFO, "Tox NOT online, bootstrapping again ...");
-                bootstrap(tox);
-                // reset timestamp, that we do not bootstrap on every tox_iterate() loop
-                my_last_online_ts = timestamp_now();
-            }
-        }
-
-        check_sync_timeout(tox);
-
-    }
-
-    fprintf(stderr, "main loop was stopped, pid=%d\n", (int)getpid());
+    run_main_loop(tox);
 
 #ifdef TOX_HAVE_TOXUTIL
     tox_utils_kill(tox);
