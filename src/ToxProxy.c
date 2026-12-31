@@ -523,6 +523,13 @@ static void create_db()
     const char *db_dir = save_dir;
     const char *db_filename = dbfilename;
     o = OrmaDatabase_init((uint8_t*)db_dir, strlen(db_dir), (uint8_t*)db_filename, strlen(db_filename));
+    if (o == NULL)
+    {
+        // HINT: nothing works without the database
+        dbg(LOGLEVEL_ERROR, "could not open the database %s%s. STOP NOW", db_dir, db_filename);
+        fprintf(stderr, "could not open the database %s%s\n", db_dir, db_filename);
+        exit(131);
+    }
 
     OrmaDatabase_set_schema_upgrade_callback(my_custom_schema_upgrade_callback);
     OrmaDatabase_do_schema_upgrade(o, ORMA_TARGET_DB_SCHEMA);
@@ -531,6 +538,10 @@ static void create_db()
 static void update_all_friends_sync_seen_zero_in_db()
 {
     Friend *f = orma_updateFriend(o->db);
+    if (f == NULL)
+    {
+        return;
+    }
     int64_t affected_rows = f->sync_seenSet(f, (int32_t)0)->execute(f);
     dbg(LOGLEVEL_INFO,"update_all_friends_sync_seen_zero_in_db: affected rows: %d", (int)affected_rows);
 }
@@ -538,6 +549,10 @@ static void update_all_friends_sync_seen_zero_in_db()
 static void update_friend_sync_seen_in_db(const char *pubkeyhex, const uint32_t len)
 {
     Friend *f = orma_updateFriend(o->db);
+    if (f == NULL)
+    {
+        return;
+    }
     int64_t affected_rows = f->sync_seenSet(f, (int32_t)1)->
         pubkeyEq(f, csc(pubkeyhex, len))->execute(f);
     dbg(LOGLEVEL_INFO,"update_friend_sync_seen_in_db: affected rows: %d", (int)affected_rows);
@@ -552,6 +567,10 @@ void db_mark_friend_as_seen(const char *pubkeyhex)
 static void add_group_to_db(const char *groupidhex, const uint32_t len)
 {
     Group *g = orma_new_Group(o->db);
+    if (g == NULL)
+    {
+        return;
+    }
     g->groupid = csc(groupidhex, len);
     g->is_silent = false;
     g->last_update_timestamp = timestamp_now();
@@ -566,6 +585,10 @@ static void add_group_to_db(const char *groupidhex, const uint32_t len)
 static void update_all_groups_sync_seen_zero_in_db()
 {
     Group *g = orma_updateGroup(o->db);
+    if (g == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = g->sync_seenSet(g, (int32_t)0)->execute(g);
     dbg(LOGLEVEL_INFO,"update_all_groups_sync_seen_zero_in_db: affected rows: %d", (int)affected_rows3);
 }
@@ -573,6 +596,10 @@ static void update_all_groups_sync_seen_zero_in_db()
 static void update_group_sync_seen_in_db(const char *groupidhex, const uint32_t len)
 {
     Group *g = orma_updateGroup(o->db);
+    if (g == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = g->sync_seenSet(g, (int32_t)1)->
         groupidEq(g, csc(groupidhex, len))->execute(g);
     dbg(LOGLEVEL_INFO,"update_group_sync_seen_in_db: affected rows: %d", (int)affected_rows3);
@@ -581,6 +608,10 @@ static void update_group_sync_seen_in_db(const char *groupidhex, const uint32_t 
 static void update_group_timestamp_in_db(const char *groupidhex, const uint32_t len, const uint32_t ts)
 {
     Group *g = orma_updateGroup(o->db);
+    if (g == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = g->last_update_timestampSet(g, (int64_t)ts)->
         groupidEq(g, csc(groupidhex, len))->execute(g);
     dbg(LOGLEVEL_DEBUG,"update_group_timestamp_in_db: affected rows: %d", (int)affected_rows3);
@@ -589,6 +620,10 @@ static void update_group_timestamp_in_db(const char *groupidhex, const uint32_t 
 static void default_group_timestamp_in_db()
 {
     Group *g = orma_updateGroup(o->db);
+    if (g == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = g->last_update_timestampSet(g, (int64_t)1)->
         last_update_timestampIsNull(g)->execute(g);
     dbg(LOGLEVEL_INFO,"default_group_timestamp_in_db: affected rows: %d", (int)affected_rows3);
@@ -597,6 +632,10 @@ static void default_group_timestamp_in_db()
 static void add_friend_to_db(const char *pubkeyhex, const uint32_t len, const bool is_master)
 {
     Friend *f = orma_new_Friend(o->db);
+    if (f == NULL)
+    {
+        return;
+    }
     f->pubkey = csc(pubkeyhex, len);
     f->is_master = is_master;
     f->is_silent = false;
@@ -612,6 +651,10 @@ static void add_friend_to_db(const char *pubkeyhex, const uint32_t len, const bo
 static void update_friend_timestamp_in_db(const char *pubkeyhex, const uint32_t len, const uint32_t ts)
 {
     Friend *f = orma_updateFriend(o->db);
+    if (f == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = f->last_update_timestampSet(f, (int64_t)ts)->
         pubkeyEq(f, csc(pubkeyhex, len))->execute(f);
     dbg(LOGLEVEL_DEBUG, "update_friend_timestamp_in_db: affected rows: %d", (int)affected_rows3);
@@ -620,6 +663,10 @@ static void update_friend_timestamp_in_db(const char *pubkeyhex, const uint32_t 
 static void default_friends_timestamp_in_db()
 {
     Friend *f = orma_updateFriend(o->db);
+    if (f == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = f->last_update_timestampSet(f, (int64_t)1)->
         last_update_timestampIsNull(f)->execute(f);
     dbg(LOGLEVEL_INFO, "default_friends_timestamp_in_db: affected rows: %d", (int)affected_rows3);
@@ -1169,6 +1216,10 @@ void add_master(const char *public_key_hex)
 {
     // mastersql
     Self *s = orma_updateSelf(o->db);
+    if (s == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = s->master_pubkeySet(s, csb(public_key_hex))->execute(s);
     if (affected_rows3 < 1)
     {
@@ -1208,11 +1259,19 @@ void add_token(const char *token_str)
 {
     // sqltoken
     Lov *l = orma_updateLov(o->db);
+    if (l == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = l->valueSet(l, csb(token_str))->keyEq(l, csb(LOV_KEY_PUSHTOKEN))->execute(l);
     if (affected_rows3 < 1)
     {
         {
         Lov *p = orma_new_Lov(o->db);
+        if (p == NULL)
+        {
+            return;
+        }
         p->key = csb(LOV_KEY_PUSHTOKEN);
         p->value = csb(token_str);
         int64_t inserted_id = orma_insertIntoLov(p);
@@ -1335,6 +1394,10 @@ bool is_master(const char *public_key_hex)
     // --------- DEBUG ---------
 
     Self *s2 = orma_selectFromSelf(o->db);
+    if (s2 == NULL)
+    {
+        return false;
+    }
     int64_t count = s2->master_pubkeyEq(s2, csb(public_key_hex))->count(s2);
     if (count == 1)
     {
@@ -1697,6 +1760,10 @@ void friend_read_receipt_message_v2_cb(Tox *tox, uint32_t friend_number, uint32_
 
     // HINT: delete group messages for that incoming receipt, if any
     Group_message *p = orma_deleteFromGroup_message(o->db);
+    if (p == NULL)
+    {
+        return;
+    }
     int64_t affected_rows2 = p->message_sync_hashidEq(p, csb(msgid_hex))->execute(p);
     dbg(LOGLEVEL_DEBUG, "deleteFromGroup_message: affected rows: %d", (int)affected_rows2);
     if (affected_rows2 > 0)
@@ -1706,6 +1773,10 @@ void friend_read_receipt_message_v2_cb(Tox *tox, uint32_t friend_number, uint32_
 
     // HINT: delete messages for that incoming receipt, if any
     Message *m = orma_deleteFromMessage(o->db);
+    if (m == NULL)
+    {
+        return;
+    }
     int64_t affected_rows3 = m->message_sync_hashidEq(m, csb(msgid_hex))->execute(m);
     dbg(LOGLEVEL_DEBUG, "deleteFromMessage: affected rows: %d", (int)affected_rows3);
     if (affected_rows3 > 0)
@@ -1871,6 +1942,10 @@ void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_
 
     // HINT: the friend sends the edit again if he did not get our receipt. save it only once
     Message *m = orma_selectFromMessage(o->db);
+    if (m == NULL)
+    {
+        return;
+    }
     int64_t already_saved = m->message_hashidEq(m, csb(msg_id_str))->pubkeyEq(m, csb(public_key_hex))->count(m);
 
     if (already_saved == 0)
@@ -2047,7 +2122,15 @@ static void send_sync_msg_to_master(Tox *tox, const csorma_s *wrapped_data_hex, 
 void send_sync_msgs_of_friend__messages(Tox *tox)
 {
     Message *p = orma_selectFromMessage(o->db);
+    if (p == NULL)
+    {
+        return;
+    }
     MessageList *pl = p->orderBytimstamp_recvAsc(p)->toList(p);
+    if (pl == NULL)
+    {
+        return;
+    }
     // dbg(LOGLEVEL_DEBUG, "pl->items=%lld", (long long)pl->items);
     Message **pd = pl->l;
     for(int i=0;i<pl->items;i++)
@@ -2073,7 +2156,15 @@ void send_sync_msgs_of_friend__messages(Tox *tox)
 void send_sync_msgs_of_friend__groupmsgs(Tox *tox)
 {
     Group_message *p = orma_selectFromGroup_message(o->db);
+    if (p == NULL)
+    {
+        return;
+    }
     Group_messageList *pl = p->orderBytimstamp_recvAsc(p)->toList(p);
+    if (pl == NULL)
+    {
+        return;
+    }
     // dbg(LOGLEVEL_DEBUG, "pl->items=%lld", (long long)pl->items);
     Group_message **pd = pl->l;
     for(int i=0;i<pl->items;i++)
