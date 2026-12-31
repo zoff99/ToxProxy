@@ -1974,6 +1974,88 @@ void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_m
 #endif
 }
 
+/*
+ * A friend of the master has edited (corrected) one of his older messages.
+ * It is saved like a normal message and later sent to the master.
+ */
+void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_message, size_t raw_message_len)
+{
+    dbg(LOGLEVEL_DEBUG, "enter friend_correct_message_v2_cb");
+
+    // HINT: the raw message starts with the id of the edit
+    if ((raw_message == NULL) || (raw_message_len < TOX_PUBLIC_KEY_SIZE) || (raw_message_len > TOX_MAX_FILETRANSFER_SIZE_MSGV2))
+    {
+        return;
+    }
+
+    if (is_master_friendnumber(tox, friend_number))
+    {
+        return;
+    }
+
+    uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
+    CLEAR(public_key_bin);
+    if (!tox_friend_get_public_key(tox, friend_number, public_key_bin, NULL))
+    {
+        return;
+    }
+    char public_key_hex[tox_public_key_hex_size];
+    CLEAR(public_key_hex);
+    bin2upHex(public_key_bin, tox_public_key_size(), public_key_hex, tox_public_key_hex_size);
+
+    uint8_t msg_id[TOX_PUBLIC_KEY_SIZE];
+    memcpy(msg_id, raw_message, TOX_PUBLIC_KEY_SIZE);
+    char msg_id_str[tox_public_key_hex_size + 1];
+    CLEAR(msg_id_str);
+    bin2upHex(msg_id, tox_public_key_size(), msg_id_str, tox_public_key_hex_size);
+
+    // HINT: the friend sends the edit again if he did not get our receipt. save it only once
+    Message *m = orma_selectFromMessage(o->db);
+    int64_t already_saved = m->message_hashidEq(m, csb(msg_id_str))->pubkeyEq(m, csb(public_key_hex))->count(m);
+
+    if (already_saved == 0)
+    {
+        uint32_t wrapped_len = tox_messagev2_size(raw_message_len, TOX_FILE_KIND_MESSAGEV2_SYNC, 0);
+        uint8_t *wrapped_message = calloc(1, wrapped_len);
+        if (wrapped_message == NULL)
+        {
+            // no receipt, so the friend will send it again later
+            return;
+        }
+        uint8_t sync_id[TOX_PUBLIC_KEY_SIZE];
+        CLEAR(sync_id);
+        if (!tox_messagev2_sync_wrap(raw_message_len, public_key_bin, TOX_FILE_KIND_MESSAGEV2_ALTER,
+                                     raw_message, 987, 775, wrapped_message, sync_id))
+        {
+            free(wrapped_message);
+            return;
+        }
+        char sync_id_str[tox_public_key_hex_size + 1];
+        CLEAR(sync_id_str);
+        bin2upHex(sync_id, tox_public_key_size(), sync_id_str, tox_public_key_hex_size);
+
+        Message *gm = orma_new_Message(o->db);
+        gm->pubkey = csb(public_key_hex);
+        ASSIGN_B2UH_CSB(gm->datahex, raw_message, raw_message_len);
+        ASSIGN_B2UH_CSB(gm->wrappeddatahex, wrapped_message, wrapped_len);
+        gm->timstamp_recv = (uint32_t)get_unix_time();
+        gm->mtype = TOX_FILE_KIND_MESSAGEV2_ALTER;
+        gm->message_hashid = csb(msg_id_str);
+        gm->message_sync_hashid = csb(sync_id_str);
+        int64_t inserted_id = orma_insertIntoMessage(gm);
+        orma_free_Message(gm);
+        free(wrapped_message);
+        dbg(LOGLEVEL_DEBUG, "friend_correct_message_v2_cb: inserted id: %lld", (long long)inserted_id);
+        if (inserted_id < 0)
+        {
+            // no receipt, so the friend will send it again later
+            return;
+        }
+    }
+
+    tox_util_friend_send_msg_receipt_v2(tox, friend_number, msg_id, 0);
+}
+
 void friend_lossless_packet_cb(Tox *tox, uint32_t friend_number, const uint8_t *data, size_t length, void *UNUSED(user_data))
 {
     dbg(LOGLEVEL_DEBUG, "enter friend_lossless_packet_cb");
@@ -3180,6 +3262,7 @@ int main(int argc, char *argv[])
     // tox_utils_callback_file_recv_chunk(tox, on_file_recv_chunk);
     tox_callback_file_recv_chunk(tox, tox_utils_file_recv_chunk_cb);
     tox_utils_callback_friend_message_v2(tox, friend_message_v2_cb);
+    tox_utils_callback_friend_correct_message_v2(tox, friend_correct_message_v2_cb);
     tox_utils_callback_friend_read_receipt_message_v2(tox, friend_read_receipt_message_v2_cb);
     tox_utils_callback_friend_sync_message_v2(tox, friend_sync_message_v2_cb);
     tox_callback_conference_invite(tox, conference_invite_cb);
