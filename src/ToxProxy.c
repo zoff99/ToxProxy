@@ -3068,6 +3068,77 @@ static void log_capabilities(void)
     }
 }
 
+/*
+ * Write a text into a file. It is no error if that does not work.
+ */
+static void write_text_file(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "wb");
+
+    if (fp)
+    {
+        fprintf(fp, "%s", text);
+        fclose(fp);
+    }
+}
+
+/*
+ * Get our own ToxID as hex string into "toxid_hex", and save it in the database and in the toxid text files.
+ */
+static void save_own_toxid(const Tox *tox, char *toxid_hex, size_t toxid_hex_size)
+{
+    uint8_t tox_id_bin[TOX_ADDRESS_SIZE];
+    tox_self_get_address(tox, tox_id_bin);
+    bin2upHex(tox_id_bin, sizeof(tox_id_bin), toxid_hex, (uint32_t)toxid_hex_size);
+
+    // HINT: delete any entries with other toxid in the database
+    Self *self_delete = orma_deleteFromSelf(o->db);
+    if (self_delete != NULL)
+    {
+        int64_t deleted_rows = self_delete->toxidNotEq(self_delete, csc(toxid_hex, tox_address_hex_size_without_null_termin))->execute(self_delete);
+        if (deleted_rows > 0)
+        {
+            dbg(LOGLEVEL_WARN, "deleted old toxid count: %lld", (long long)deleted_rows);
+        }
+    }
+
+    // HINT: update the row with our toxid. if there is no row yet, then add it
+    int64_t affected_rows = 0;
+    Self *self_update = orma_updateSelf(o->db);
+    if (self_update != NULL)
+    {
+        affected_rows = self_update->toxidSet(self_update, csc(toxid_hex, tox_address_hex_size_without_null_termin))->execute(self_update);
+    }
+
+    if (affected_rows >= 1)
+    {
+        dbg(LOGLEVEL_INFO, "updated toxid: %lld", (long long)affected_rows);
+    }
+    else
+    {
+        Self *self_new = orma_new_Self(o->db);
+        if (self_new != NULL)
+        {
+            self_new->toxid = csc(toxid_hex, tox_address_hex_size_without_null_termin);
+            int64_t inserted_id = orma_insertIntoSelf(self_new);
+            if (inserted_id < 0)
+            {
+                dbg(LOGLEVEL_ERROR, "inserting toxid failed");
+            }
+            else
+            {
+                dbg(LOGLEVEL_INFO, "inserted toxid: %lld", (long long)inserted_id);
+            }
+            orma_free_Self(self_new);
+        }
+    }
+
+#ifdef WRITE_MY_TOXID_TO_FILE
+    write_text_file(my_toxid_filename_txt, toxid_hex);
+    write_text_file(my_toxid_filename_txt2, toxid_hex);
+#endif
+}
+
 static void close_logfile(void)
 {
     if (logfile)
@@ -3184,63 +3255,9 @@ int main(int argc, char *argv[])
 
     all_groups_peer_name(tox);
 
-    uint8_t tox_id_bin[TOX_ADDRESS_SIZE];
-    tox_self_get_address(tox, tox_id_bin);
-
     char toxid_hbuf[(TOX_ADDRESS_SIZE * 2) + 1];
-    bin2upHex(tox_id_bin, sizeof(tox_id_bin), toxid_hbuf, sizeof(toxid_hbuf));
-
-
-    // HINT: delete any entries with other toxid in the database -----------
-    Self *p2 = orma_deleteFromSelf(o->db);
-    int64_t deleted_rows = p2->toxidNotEq(p2, csc(toxid_hbuf, tox_address_hex_size_without_null_termin))->execute(p2);
-    if (deleted_rows > 0)
-    {
-        dbg(LOGLEVEL_WARN, "deleted old toxid count: %lld", (long long)deleted_rows);
-    }
-    // HINT: delete any entries with other toxid in the database -----------
-
-    {
-    Self *p = orma_updateSelf(o->db);
-    int64_t affected_rows3 = p->toxidSet(p, csc(toxid_hbuf, tox_address_hex_size_without_null_termin))->execute(p);
-    if (affected_rows3 < 1)
-    {
-        {
-        Self *p = orma_new_Self(o->db);
-        p->toxid = csc(toxid_hbuf, tox_address_hex_size_without_null_termin);
-        int64_t inserted_id = orma_insertIntoSelf(p);
-        if (inserted_id < 0)
-        {
-            dbg(LOGLEVEL_ERROR, "inserting toxid failed");
-        }
-        else
-        {
-            dbg(LOGLEVEL_INFO, "inserted toxid: %lld", (long long)inserted_id);
-        }
-        orma_free_Self(p);
-        }
-    }
-    else
-    {
-        dbg(LOGLEVEL_INFO, "updated toxid: %lld", (long long)affected_rows3);
-    }
-    }
-
-#ifdef WRITE_MY_TOXID_TO_FILE
-    FILE *fp = fopen(my_toxid_filename_txt, "wb");
-
-    if (fp) {
-        fprintf(fp, "%s", toxid_hbuf);
-        fclose(fp);
-    }
-
-    FILE *fp2 = fopen(my_toxid_filename_txt2, "wb");
-
-    if (fp2) {
-        fprintf(fp2, "%s", toxid_hbuf);
-        fclose(fp2);
-    }
-#endif
+    CLEAR(toxid_hbuf);
+    save_own_toxid(tox, toxid_hbuf, sizeof(toxid_hbuf));
 
     migrate_legacy_masterfile();
 
