@@ -2051,6 +2051,13 @@ void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_
             // no receipt, so the friend will send it again later
             return;
         }
+
+        // HINT: only for a new edit, not when the friend sends the same edit again
+        if (masterIsOnline == false)
+        {
+            dbg(LOGLEVEL_DEBUG, "ping_push_service:friend_correct_message_v2_cb");
+            ping_push_service();
+        }
     }
 
     tox_util_friend_send_msg_receipt_v2(tox, friend_number, msg_id, 0);
