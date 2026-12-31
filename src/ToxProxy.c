@@ -1744,15 +1744,20 @@ static bool save_message_for_master(const uint8_t *sender_public_key_bin, const 
 
 void friend_read_receipt_message_v2_cb(Tox *tox, uint32_t friend_number, uint32_t ts_sec, const uint8_t *msgid)
 {
-    char msgid2_str[tox_public_key_hex_size + 1];
-    CLEAR(msgid2_str);
-    bin2upHex(msgid, tox_public_key_size(), msgid2_str, tox_public_key_hex_size);
+    if (msgid == NULL)
+    {
+        return;
+    }
 
-    dbg(LOGLEVEL_DEBUG, "enter friend_read_receipt_message_v2_cb:msgid=%s", msgid2_str);
+    char msgid_hex[(TOX_PUBLIC_KEY_SIZE * 2) + 1];
+    CLEAR(msgid_hex);
+    bin2upHex(msgid, TOX_PUBLIC_KEY_SIZE, msgid_hex, sizeof(msgid_hex));
+
+    dbg(LOGLEVEL_DEBUG, "enter friend_read_receipt_message_v2_cb:msgid=%s", msgid_hex);
 
     // HINT: delete group messages for that incoming receipt, if any
     Group_message *p = orma_deleteFromGroup_message(o->db);
-    int64_t affected_rows2 = p->message_sync_hashidEq(p, csb(msgid2_str))->execute(p);
+    int64_t affected_rows2 = p->message_sync_hashidEq(p, csb(msgid_hex))->execute(p);
     dbg(LOGLEVEL_DEBUG, "deleteFromGroup_message: affected rows: %d", (int)affected_rows2);
     if (affected_rows2 > 0)
     {
@@ -1761,86 +1766,38 @@ void friend_read_receipt_message_v2_cb(Tox *tox, uint32_t friend_number, uint32_
 
     // HINT: delete messages for that incoming receipt, if any
     Message *m = orma_deleteFromMessage(o->db);
-    int64_t affected_rows3 = m->message_sync_hashidEq(m, csb(msgid2_str))->execute(m);
+    int64_t affected_rows3 = m->message_sync_hashidEq(m, csb(msgid_hex))->execute(m);
     dbg(LOGLEVEL_DEBUG, "deleteFromMessage: affected rows: %d", (int)affected_rows3);
     if (affected_rows3 > 0)
     {
         return;
     }
 
-    // HINT: its an ACK, so save it into Message table
+    // HINT: nothing was deleted. so it is a receipt (ACK) of a friend for the master, save it for the master
+    uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
+    CLEAR(public_key_bin);
+    if (!tox_friend_get_public_key(tox, friend_number, public_key_bin, NULL))
+    {
+        return;
+    }
+
     uint32_t raw_message_len = tox_messagev2_size(0, TOX_FILE_KIND_MESSAGEV2_ANSWER, 0);
     uint8_t *raw_message_data = calloc(1, raw_message_len);
+    if (raw_message_data == NULL)
+    {
+        return;
+    }
 
-    bool res = tox_messagev2_wrap(0, TOX_FILE_KIND_MESSAGEV2_ANSWER,
-                                  0, NULL, ts_sec, 0,
-                                  raw_message_data, (uint8_t *)msgid);
-    if (res){}
+    // HINT: tox_messagev2_wrap() wants a buffer that it may change, so give it a copy of the id
+    uint8_t msgid_copy[TOX_PUBLIC_KEY_SIZE];
+    memcpy(msgid_copy, msgid, TOX_PUBLIC_KEY_SIZE);
 
-
-    // ----- SQL -----
-    // ----- SQL -----
-    // ----- SQL -----
-    // ----- SQL -----
-    // ----- SQL -----
-    Message *gm = orma_new_Message(o->db);
-    // -------
-
-    uint8_t public_key_bin[tox_public_key_size()];
-    CLEAR(public_key_bin);
-    tox_friend_get_public_key(tox, friend_number, public_key_bin, NULL);
-    char public_key_hex[tox_public_key_hex_size];
-    CLEAR(public_key_hex);
-    bin2upHex(public_key_bin, tox_public_key_size(), public_key_hex, tox_public_key_hex_size);
-
-    uint32_t rawMsgSize2 = tox_messagev2_size(raw_message_len, TOX_FILE_KIND_MESSAGEV2_SYNC, 0);
-    uint8_t *raw_message2 = calloc(1, rawMsgSize2);
-    uint8_t *msgid3 = calloc(1, TOX_PUBLIC_KEY_SIZE);
-    tox_messagev2_sync_wrap(raw_message_len, public_key_bin, TOX_FILE_KIND_MESSAGEV2_ANSWER,
-                            raw_message_data, 987, 775, raw_message2, msgid3);
-    dbg(LOGLEVEL_DEBUG, "friend_read_receipt_message_v2_cb: wrapped raw message = %p TOX_FILE_KIND_MESSAGEV2_SEND", raw_message2);
-    char msgid3_str[tox_public_key_hex_size + 1];
-    CLEAR(msgid3_str);
-    bin2upHex(msgid3, tox_public_key_size(), msgid3_str, tox_public_key_hex_size);
-    dbg(LOGLEVEL_DEBUG, "friend_read_receipt_message_v2_cb:msgid2=%s msgid_orig=%s", msgid3_str, msgid2_str);
-
-
-    // -------
-    dbg(LOGLEVEL_DEBUG, "friend_read_receipt_message_v2_cb:public_key_hex=%s", public_key_hex);
-    gm->pubkey = csb(public_key_hex);
-    // -------
-    gm->datahex = bin_to_hex_csb(raw_message_data, raw_message_len);
-    // -------
-    gm->wrappeddatahex = bin_to_hex_csb(raw_message2, rawMsgSize2);
-    // -------
-    gm->timstamp_recv = (uint32_t)get_unix_time();
-    // -------
-    gm->mtype = TOX_FILE_KIND_MESSAGEV2_ANSWER;
-    // -------
-    gm->message_hashid = csb(msgid2_str);
-    // -------
-    gm->message_sync_hashid = csb(msgid3_str);
-    // -------
-    // -------
-    int64_t inserted_id = orma_insertIntoMessage(gm);
-    orma_free_Message(gm);
-    dbg(LOGLEVEL_DEBUG, "Message ACK inserted id: %lld", (long long)inserted_id);
-
-    free(msgid3);
-    free(raw_message2);
-    // ----- SQL -----
-    // ----- SQL -----
-    // ----- SQL -----
-    // ----- SQL -----
-    // ----- SQL -----
-
-
-
-
-
+    if (tox_messagev2_wrap(0, TOX_FILE_KIND_MESSAGEV2_ANSWER, 0, NULL, ts_sec, 0, raw_message_data, msgid_copy))
+    {
+        save_message_for_master(public_key_bin, raw_message_data, raw_message_len, TOX_FILE_KIND_MESSAGEV2_ANSWER, msgid_hex);
+    }
 
     free(raw_message_data);
-
 }
 
 void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_message, size_t raw_message_len)
