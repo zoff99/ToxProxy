@@ -1800,148 +1800,98 @@ void friend_read_receipt_message_v2_cb(Tox *tox, uint32_t friend_number, uint32_
     free(raw_message_data);
 }
 
+/*
+ * The master controls the proxy with text messages:
+ *   "fp:" + public key as hex    add the owner of this public key as friend
+ *   "DELETE_EVERYTHING"          delete the data of the proxy and stop it
+ * Any other text is ignored.
+ */
+static void handle_text_command_from_master(Tox *tox, const uint8_t *raw_message, size_t raw_message_len)
+{
+    const char *add_friend_prefix = "fp:";
+    const char *kill_switch_command = "DELETE_EVERYTHING";
+
+    // HINT: 1 more byte than needed, so that the text always ends with a NULL byte
+    char *text = calloc(1, raw_message_len + 1);
+    if (text == NULL)
+    {
+        return;
+    }
+
+    // HINT: when this fails the text stays empty, and an empty text is no command
+    uint32_t text_length = 0;
+    tox_messagev2_get_message_text(raw_message, (uint32_t)raw_message_len, false, 0, (uint8_t *)text, &text_length);
+
+    const bool is_add_friend = (strlen(text) == (strlen(add_friend_prefix) + tox_public_key_hex_size))
+                               && (strncmp(text, add_friend_prefix, strlen(add_friend_prefix)) == 0);
+    const bool is_kill_switch = (strcmp(text, kill_switch_command) == 0);
+
+    if (is_add_friend)
+    {
+        const char *public_key_hex = text + strlen(add_friend_prefix);
+        uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
+        if (hex_to_bin(public_key_hex, TOX_PUBLIC_KEY_SIZE * 2, public_key_bin, sizeof(public_key_bin)))
+        {
+            tox_friend_add_norequest(tox, public_key_bin, NULL);
+            add_friend_to_db(public_key_hex, tox_public_key_hex_size_without_null_termin, false);
+            updateToxSavedata(tox);
+        }
+    }
+
+    free(text);
+
+    if (is_kill_switch)
+    {
+        killSwitch();
+    }
+}
+
+/*
+ * A text message has arrived.
+ * From the master it is a command for the proxy.
+ * From a friend of the master it is saved, and later sent to the master.
+ */
 void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_message, size_t raw_message_len)
 {
     dbg(LOGLEVEL_DEBUG, "enter friend_message_v2_cb");
 
-#ifdef TOX_HAVE_TOXUTIL
-    // now get the real data from msgV2 buffer
-    uint8_t *message_text = calloc(1, raw_message_len);
-
-    if (message_text) {
-        // uint32_t ts_sec = tox_messagev2_get_ts_sec(raw_message);
-        // uint16_t ts_ms = tox_messagev2_get_ts_ms(raw_message);
-        uint32_t text_length = 0;
-        bool UNUSED(res) = tox_messagev2_get_message_text(raw_message, (uint32_t) raw_message_len, (bool) false, (uint32_t) 0,
-                   message_text, &text_length);
-        // dbg(LOGLEVEL_DEBUG, "friend_message_v2_cb:fn=%d res=%d msg=%s", (int) friend_number, (int) res, (char *) message_text);
-
-        if (is_master_friendnumber(tox, friend_number)) {
-            if ((strlen((char *) message_text) == (strlen("fp:") + tox_public_key_hex_size))
-                    &&
-                    (
-                     strncmp((char *) message_text, "fp:", strlen("fp:")) == 0
-                    )
-               ) {
-                char *pubKey = (char *)(message_text + 3);
-                uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
-                if (hex_to_bin(pubKey, TOX_PUBLIC_KEY_SIZE * 2, public_key_bin, sizeof(public_key_bin)))
-                {
-                    tox_friend_add_norequest(tox, public_key_bin, NULL);
-                    add_friend_to_db(pubKey, tox_public_key_hex_size_without_null_termin, false);
-                    updateToxSavedata(tox);
-                }
-            } else if (
-                          strlen((char *) message_text) == strlen("DELETE_EVERYTHING")
-                       && strncmp((char *) message_text, "DELETE_EVERYTHING", (size_t)(strlen("DELETE_EVERYTHING"))) == 0
-                      ) {
-                killSwitch();
-            } else {
-                // unknown command from the master. it is ignored
-            }
-        } else {
-            // nicht vom master, also wohl ein freund vom master.
-
-
-
-
-            ping_push_service_if_master_offline("friend_message_v2_cb");
-
-
-
-
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            Message *gm = orma_new_Message(o->db);
-            // -------
-
-            uint8_t public_key_bin[tox_public_key_size()];
-            CLEAR(public_key_bin);
-            tox_friend_get_public_key(tox, friend_number, public_key_bin, NULL);
-            char public_key_hex[tox_public_key_hex_size];
-            CLEAR(public_key_hex);
-            bin2upHex(public_key_bin, tox_public_key_size(), public_key_hex, tox_public_key_hex_size);
-
-            uint8_t *msg_id = calloc(1, tox_public_key_size());
-            tox_messagev2_get_message_id(raw_message, msg_id);
-            char msg_id_str[tox_public_key_hex_size + 1];
-            CLEAR(msg_id_str);
-            bin2upHex(msg_id, tox_public_key_size(), msg_id_str, tox_public_key_hex_size);
-            dbg(LOGLEVEL_DEBUG, "friend_message_v2_cb:New message from %s msg_type=%d msg_id=%s", public_key_hex, TOX_FILE_KIND_MESSAGEV2_SEND, msg_id_str);
-            free(msg_id);
-
-            // ----------------------
-            // ----------------------
-            uint32_t rawMsgSize2 = tox_messagev2_size(raw_message_len, TOX_FILE_KIND_MESSAGEV2_SYNC, 0);
-            uint8_t *raw_message2 = calloc(1, rawMsgSize2);
-            uint8_t *msgid2 = calloc(1, TOX_PUBLIC_KEY_SIZE);
-            tox_messagev2_sync_wrap(raw_message_len, public_key_bin, TOX_FILE_KIND_MESSAGEV2_SEND,
-                                    raw_message, 987, 775, raw_message2, msgid2);
-            dbg(LOGLEVEL_DEBUG, "friend_message_v2_cb: wrapped raw message = %p TOX_FILE_KIND_MESSAGEV2_SEND", raw_message2);
-            char msgid2_str[tox_public_key_hex_size + 1];
-            CLEAR(msgid2_str);
-            bin2upHex(msgid2, tox_public_key_size(), msgid2_str, tox_public_key_hex_size);
-            dbg(LOGLEVEL_DEBUG, "friend_message_v2_cb:msgid2=%s msgid_orig=%s", msgid2_str, msg_id_str);
-
-
-            // -------
-            dbg(LOGLEVEL_DEBUG, "friend_message_v2_cb:public_key_hex=%s", public_key_hex);
-            gm->pubkey = csb(public_key_hex);
-            // -------
-            gm->datahex = bin_to_hex_csb(raw_message, raw_message_len);
-            // -------
-            gm->wrappeddatahex = bin_to_hex_csb(raw_message2, rawMsgSize2);
-            // -------
-            gm->timstamp_recv = (uint32_t)get_unix_time();
-            // -------
-            gm->mtype = TOX_FILE_KIND_MESSAGEV2_SEND;
-            // -------
-            gm->message_hashid = csb(msg_id_str);
-            // -------
-            gm->message_sync_hashid = csb(msgid2_str);
-            // -------
-            // -------
-            int64_t inserted_id = orma_insertIntoMessage(gm);
-            orma_free_Message(gm);
-            dbg(LOGLEVEL_DEBUG, "Message inserted id: %lld", (long long)inserted_id);
-
-            free(msgid2);
-            free(raw_message2);
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-            // ----- SQL -----
-
-
-
-
-
-
-
-
-            // send back an ACK, that toxproxy has received the message
-            if (raw_message_len >= TOX_PUBLIC_KEY_SIZE)
-            {
-                uint8_t msgid_acked[TOX_PUBLIC_KEY_SIZE];
-                memcpy(msgid_acked, raw_message, TOX_PUBLIC_KEY_SIZE);
-
-                char msgid_acked_str[tox_public_key_hex_size + 1];
-                CLEAR(msgid_acked_str);
-                bin2upHex(msgid_acked, tox_public_key_size(), msgid_acked_str, tox_public_key_hex_size);
-                dbg(LOGLEVEL_DEBUG, "friend_message_v2_cb:msgid_acked=%s", msgid_acked_str);
-
-                tox_util_friend_send_msg_receipt_v2(tox, friend_number, msgid_acked, 0);
-            }
-        }
-
-        free(message_text);
+    // HINT: the raw message starts with the id of the message and a timestamp. it can not be shorter than that
+    if ((raw_message == NULL)
+            || (raw_message_len < tox_messagev2_size(0, TOX_FILE_KIND_MESSAGEV2_SEND, 0))
+            || (raw_message_len > TOX_MAX_FILETRANSFER_SIZE_MSGV2))
+    {
+        return;
     }
 
-#endif
+    if (is_master_friendnumber(tox, friend_number))
+    {
+        handle_text_command_from_master(tox, raw_message, raw_message_len);
+        return;
+    }
+
+    uint8_t public_key_bin[TOX_PUBLIC_KEY_SIZE];
+    CLEAR(public_key_bin);
+    if (!tox_friend_get_public_key(tox, friend_number, public_key_bin, NULL))
+    {
+        return;
+    }
+
+    uint8_t msg_id[TOX_PUBLIC_KEY_SIZE];
+    memcpy(msg_id, raw_message, TOX_PUBLIC_KEY_SIZE);
+    char msg_id_hex[(TOX_PUBLIC_KEY_SIZE * 2) + 1];
+    CLEAR(msg_id_hex);
+    bin2upHex(msg_id, TOX_PUBLIC_KEY_SIZE, msg_id_hex, sizeof(msg_id_hex));
+
+    ping_push_service_if_master_offline("friend_message_v2_cb");
+
+    if (!save_message_for_master(public_key_bin, raw_message, raw_message_len, TOX_FILE_KIND_MESSAGEV2_SEND, msg_id_hex))
+    {
+        // no receipt, so the friend will send it again later
+        return;
+    }
+
+    // send back an ACK, that toxproxy has received the message
+    tox_util_friend_send_msg_receipt_v2(tox, friend_number, msg_id, 0);
 }
 
 /*
