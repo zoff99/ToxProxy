@@ -49,6 +49,41 @@ ls -al windows_ub20/artefacts/ToxProxy.exe
 # copy ToxProxy.exe to your windows machine
 ```
 
+##### unit tests
+The unit tests call the functions of `ToxProxy.c` directly. They never use the network:
+Tox is not connected, and libcurl is replaced by a fake.
+```bash
+# install libsodium-dev openjdk-17-jdk (depending on your OS)
+cd ./unit_test/
+make test_all
+# and with AddressSanitizer, UBSanitizer and ThreadSanitizer
+./run_sanitized.sh
+```
+
+##### unit tests with Fil-C
+[Fil-C](https://fil-c.org) is a memory safe C compiler. ToxProxy and all its libraries are compiled with it,
+and any out of bounds access or use after free stops the tests.
+```bash
+# install docker.io (depending on your Linux Distro)
+cd ./cfil_unit_test/
+./run_docker_filc.sh build # only needed once
+./run_docker_filc.sh
+```
+
+##### Test coverage
+Coverage shows how much of the code is really used when all tests are run. Lines that are never used can hide bugs.<br>
+It is measured for `ToxProxy.c`, but not for toxcore, csorma and SQLite, which have their own tests.
+<br>
+<img src="https://github.com/zoff99/ToxProxy/releases/download/nightly/coverage_01_screen.png" width="600">
+<br>
+CI makes this image from the real console output on each push to the main branch.
+The commit and the date and time (UTC) at the bottom show how old it is.<br>
+to measure it yourself, you need gcc, make, java, libsodium and gcovr:
+```bash
+cd ./unit_test/
+./run_coverage.sh
+```
+
 ##### 🚀 Featured Applications
 
 Join a growing community of security-conscious people. Check out these featured applications:
