@@ -3049,6 +3049,51 @@ static void log_capabilities(void)
     }
 }
 
+// HINT: true while the notification thread runs. only the main thread uses this
+static bool notification_thread_is_running = false;
+
+static void start_notification_thread(void)
+{
+#if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
+    curl_global_init(CURL_GLOBAL_ALL);
+    pthread_mutex_lock(&notification_mutex);
+    need_send_notification = 0;
+    notification_thread_stop = 0;
+    pthread_mutex_unlock(&notification_mutex);
+
+    if (pthread_create(&notification_thread, NULL, notification_thread_func, (void *)NULL) != 0)
+    {
+        dbg(LOGLEVEL_ERROR, "Notification Thread create failed");
+    }
+    else
+    {
+        notification_thread_is_running = true;
+#ifndef __APPLE__
+        pthread_setname_np(notification_thread, "t_notif");
+#endif
+        dbg(LOGLEVEL_INFO, "Notification Thread successfully created");
+    }
+#endif
+}
+
+static void stop_notification_thread(void)
+{
+#if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
+    pthread_mutex_lock(&notification_mutex);
+    notification_thread_stop = 1;
+    pthread_mutex_unlock(&notification_mutex);
+
+    // HINT: waiting for a thread that was never started is not allowed
+    if (notification_thread_is_running)
+    {
+        pthread_join(notification_thread, NULL);
+        notification_thread_is_running = false;
+    }
+
+    curl_global_cleanup();
+#endif
+}
+
 /*
  * Write a text into a file. It is no error if that does not work.
  */
@@ -3241,25 +3286,7 @@ int main(int argc, char *argv[])
     check_if_master_is_friend_zero(tox);
     // ---------- check that master is actually friend number 0 (zero) -----------
 
-#if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
-    curl_global_init(CURL_GLOBAL_ALL);
-    pthread_mutex_lock(&notification_mutex);
-    need_send_notification = 0;
-    notification_thread_stop = 0;
-    pthread_mutex_unlock(&notification_mutex);
-
-    if (pthread_create(&notification_thread, NULL, notification_thread_func, (void *)NULL) != 0)
-    {
-        dbg(LOGLEVEL_ERROR, "Notification Thread create failed");
-    }
-    else
-    {
-#ifndef __APPLE__
-        pthread_setname_np(notification_thread, "t_notif");
-#endif
-        dbg(LOGLEVEL_INFO, "Notification Thread successfully created");
-    }
-#endif
+    start_notification_thread();
 
     add_all_groups_to_db(tox);
     add_all_friends_to_db(tox);
@@ -3468,14 +3495,7 @@ int main(int argc, char *argv[])
     tox_kill(tox);
 #endif
 
-#if (NOTIFICATION_METHOD == NOTIFICATION_METHOD_UNIFIEDPUSH)
-    pthread_mutex_lock(&notification_mutex);
-    notification_thread_stop = 1;
-    pthread_mutex_unlock(&notification_mutex);
-    pthread_join(notification_thread, NULL);
-
-    curl_global_cleanup();
-#endif
+    stop_notification_thread();
 
     mid_free(g_mid_state);
     shutdown_db();
