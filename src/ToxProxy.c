@@ -1463,7 +1463,7 @@ static void UNUSED_FUNCTION(leave_old_friends)(Tox *tox)
                 if ((*pd)->pubkey->l > 2) // just a sanity check, pubkey hex string should be at least 2 char long
                 {
                     Friend *f_del = orma_deleteFromFriend(o->db);
-                    int64_t affected_rows2 = f_del->pubkeyEq(f_del, (*pd)->pubkey)->execute(f_del);
+                    int64_t affected_rows2 = f_del->pubkeyEq(f_del, csb((const char *)(*pd)->pubkey->s))->execute(f_del);
                     dbg(LOGLEVEL_INFO, "deleted friend (affected rows): %d", (int)affected_rows2);
                 }
             }
@@ -2939,7 +2939,7 @@ void db_process_old_sync_items(Tox *tox)
             if ((*pd)->pubkey->l > 2) // sanity check, pubkey hex string should be at least 2 char long
             {
                 Friend *f_del = orma_deleteFromFriend(o->db);
-                int64_t affected_rows2 = f_del->pubkeyEq(f_del, (*pd)->pubkey)->execute(f_del);
+                int64_t affected_rows2 = f_del->pubkeyEq(f_del, csb((const char *)(*pd)->pubkey->s))->execute(f_del);
                 dbg(LOGLEVEL_INFO, "have deleted friend from db (affected rows): %d", (int)affected_rows2);
             }
             pd++;
