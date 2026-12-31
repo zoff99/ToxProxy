@@ -92,6 +92,9 @@ extern "C" {
 # define UNUSED(x) x
 #endif
 
+// HINT: lock this mutex to use NOTIFICATION__device_token, need_send_notification or notification_thread_stop.
+//       they are shared between the main thread and the notification thread
+static pthread_mutex_t notification_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char *NOTIFICATION__device_token = NULL;
 static const char *NOTIFICATION_GOTIFY_UP_PREFIX = "https://";
 static const char *LOV_KEY_PUSHTOKEN = "PUSHTOKEN";
@@ -1306,29 +1309,42 @@ void add_token(const char *token_str)
     }
 }
 
+/*
+ * Load the push notification token from the database into NOTIFICATION__device_token.
+ */
 void read_token_from_db()
 {
     // sqltoken
     Lov *p = orma_selectFromLov(o->db);
-    LovList *pl = p->keyEq(p, csb(LOV_KEY_PUSHTOKEN))->toList(p);
-    Lov **pd = pl->l;
-    for(int i=0;i<pl->items;i++)
+    if (p == NULL)
     {
-        if ((*pd)->value->l > 2)
-        {
-            if (NOTIFICATION__device_token)
-            {
-                free(NOTIFICATION__device_token);
-                NOTIFICATION__device_token = NULL;
-            }
-            // HINT: allocate 1 more byte for a NULL terminator in any case
-            NOTIFICATION__device_token = calloc(1, (*pd)->value->l + 1);
-            memcpy(NOTIFICATION__device_token, (*pd)->value->s, (*pd)->value->l);
-        }
-        // HINT: return after frist entry in any case
-        orma_free_LovList(pl);
         return;
     }
+
+    LovList *pl = p->keyEq(p, csb(LOV_KEY_PUSHTOKEN))->toList(p);
+    if (pl == NULL)
+    {
+        return;
+    }
+
+    // HINT: only the first entry is used
+    if ((pl->items > 0) && (pl->l[0]->value->l > 2))
+    {
+        const csorma_s *value = pl->l[0]->value;
+        // HINT: allocate 1 more byte for a NULL terminator in any case
+        char *new_token = calloc(1, value->l + 1);
+        if (new_token != NULL)
+        {
+            memcpy(new_token, value->s, value->l);
+
+            // HINT: the notification thread reads the token, so it must not be changed while that thread uses it
+            pthread_mutex_lock(&notification_mutex);
+            free(NOTIFICATION__device_token);
+            NOTIFICATION__device_token = new_token;
+            pthread_mutex_unlock(&notification_mutex);
+        }
+    }
+
     orma_free_LovList(pl);
 }
 
