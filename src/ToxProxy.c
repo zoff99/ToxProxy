@@ -3113,6 +3113,13 @@ int main(int argc, char *argv[])
 
     Tox *tox = openTox();
 
+    if (tox == NULL)
+    {
+        dbg(LOGLEVEL_ERROR, "could not start Tox. STOP NOW");
+        fprintf(stderr, "could not start Tox\n");
+        exit(130);
+    }
+
     if (sodium_init() == -1) {
         dbg(LOGLEVEL_WARN, "some issue initializing sodium");
     }
