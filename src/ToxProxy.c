@@ -194,7 +194,8 @@ uint32_t tox_address_hex_size_without_null_termin = 0; //initialized in main
 const uint32_t tox_group_key_hex_size = TOX_GROUP_CHAT_ID_SIZE * 2 + 1;
 const uint32_t tox_group_key_hex_size_without_null_termin = TOX_GROUP_CHAT_ID_SIZE * 2;
 
-int tox_loop_running = 1;
+// HINT: this is set by the signal handler, and a signal handler may only write to variables of this type
+volatile sig_atomic_t tox_loop_running = 1;
 bool masterIsOnline = false;
 #define PROXY_PORT_TOR_DEFAULT 9050
 int use_tor = 0;
@@ -876,10 +877,14 @@ void killSwitch()
     exit(0);
 }
 
+/*
+ * HINT: a signal can interrupt the program anywhere, even in the middle of printf() or malloc().
+ *       so nothing else than setting the flag is allowed here. the main loop checks the flag.
+ */
 void sigint_handler(int signo)
 {
-    if (signo == SIGINT) {
-        fprintf(stderr, "received SIGINT, pid=%d\n", getpid());
+    if (signo == SIGINT)
+    {
         tox_loop_running = 0;
     }
 }
@@ -3445,6 +3450,8 @@ int main(int argc, char *argv[])
         check_sync_timeout(tox);
 
     }
+
+    fprintf(stderr, "main loop was stopped, pid=%d\n", (int)getpid());
 
 #ifdef TOX_HAVE_TOXUTIL
     tox_utils_kill(tox);
