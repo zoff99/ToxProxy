@@ -876,25 +876,54 @@ void sigint_handler(int signo)
     }
 }
 
+/*
+ * Write a buffer into a file.
+ *
+ * return: true if every byte was written
+ */
+static bool write_whole_file(const char *path, const uint8_t *data, size_t size)
+{
+    FILE *f = fopen(path, "wb");
+    if (f == NULL)
+    {
+        return false;
+    }
+
+    bool ok = (fwrite(data, size, 1, f) == 1);
+    if (fclose(f) != 0)
+    {
+        ok = false;
+    }
+    return ok;
+}
+
 void updateToxSavedata(const Tox *tox)
 {
     size_t size = tox_get_savedata_size(tox);
     uint8_t *savedata = calloc(1, size);
+    if (savedata == NULL)
+    {
+        dbg(LOGLEVEL_ERROR, "no memory to write the savedata file");
+        return;
+    }
     tox_get_savedata(tox, savedata);
 
 #ifdef WIN32
     // WARNING: for some reason rename() does not work on some windows systems
     // !! now we are direclty writing into the savefile. which can cause problems on crash or multithreaded use !!
-    FILE *f = fopen(savedata_filename, "wb");
-    fwrite(savedata, size, 1, f);
-    fclose(f);
+    bool ok = write_whole_file(savedata_filename, savedata, size);
 #else
-    FILE *f = fopen(savedata_tmp_filename, "wb");
-    fwrite(savedata, size, 1, f);
-    fclose(f);
-
-    rename(savedata_tmp_filename, savedata_filename);
+    // HINT: only a completely written file replaces the old savedata
+    bool ok = write_whole_file(savedata_tmp_filename, savedata, size);
+    if (ok)
+    {
+        ok = (rename(savedata_tmp_filename, savedata_filename) == 0);
+    }
 #endif
+    if (!ok)
+    {
+        dbg(LOGLEVEL_ERROR, "could not write savedata file %s", savedata_filename);
+    }
     free(savedata);
 }
 
