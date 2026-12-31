@@ -2156,6 +2156,13 @@ void send_sync_msgs_of_friend__messages(Tox *tox)
                 }
             }
         }
+        // HINT: an older app of the master would ignore edits. keep them until the app is updated
+        if (((*pd)->mtype == TOX_FILE_KIND_MESSAGEV2_ALTER) && (!tox_util_friend_can_correct_message_v2(tox, 0)))
+        {
+            pd++;
+            continue;
+        }
+
         uint32_t rawMsgSize2 = ((*pd)->wrappeddatahex->l) / 2;
         uint8_t raw_message2[rawMsgSize2 + 1];
         memset(raw_message2, 0, (rawMsgSize2 + 1));
