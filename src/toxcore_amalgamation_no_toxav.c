@@ -4475,6 +4475,7 @@ typedef struct GC_Chat {
 
     int32_t     saved_invites[MAX_GC_SAVED_INVITES];
     uint8_t     saved_invites_index;
+    int32_t     inviter;  // friend whose invite we accepted; -1 once they answered
 
     /** A list of recently seen peers in case we disconnect from a private group.
      * Peers are added once they're confirmed, and only if there are vacant
@@ -9764,14 +9765,30 @@ bool tox_messagev2_wrap(uint32_t text_length, uint32_t type,
                         const uint8_t *message_text, uint32_t ts_sec,
                         uint16_t ts_ms, uint8_t *raw_message,
                         uint8_t *msgid);
+
+// wrap a message that corrects (edits) the text of a message that was sent before
+//         text_length      length of the new text, from 1 to TOX_MESSAGEV2_MAX_TEXT_LENGTH
+//         message_text     the new text
+//         alter_id         message hash of the message to correct, exactly TOX_PUBLIC_KEY_SIZE byte long
+//         ts_sec           unixtimestamp of the correction (in seconds since epoch)
+//         ts_ms            unixtimestamp of the correction (millisecond part)
+//         raw_message      buffer that will be filled with the wrapped data. it needs a size of
+//                          tox_messagev2_size(text_length, TOX_FILE_KIND_MESSAGEV2_ALTER,
+//                          TOX_MESSAGEV2_ALTER_TYPE_CORRECT) bytes
+//         msgid            filled buffer of the message hash of the correction itself,
+//                          exactly TOX_PUBLIC_KEY_SIZE byte long
+// return: bool             true -> if message was wrapped OK
+bool tox_messagev2_correct_wrap(uint32_t text_length, const uint8_t *message_text,
+                                const uint8_t *alter_id, uint32_t ts_sec, uint16_t ts_ms,
+                                uint8_t *raw_message, uint8_t *msgid);
 /*
 * receiving
 */
 bool tox_messagev2_get_message_id(const uint8_t *raw_message, uint8_t *msg_id);
-bool tox_messagev2_get_message_alter_id(uint8_t *raw_message, uint8_t *alter_id);
+bool tox_messagev2_get_message_alter_id(const uint8_t *raw_message, uint8_t *alter_id);
 bool tox_messagev2_get_sync_message_pubkey(const uint8_t *raw_message, uint8_t *pubkey);
 uint32_t tox_messagev2_get_sync_message_type(const uint8_t *raw_message);
-uint8_t tox_messagev2_get_alter_type(uint8_t *raw_message);
+uint8_t tox_messagev2_get_alter_type(const uint8_t *raw_message);
 uint32_t tox_messagev2_get_ts_sec(const uint8_t *raw_message);
 uint16_t tox_messagev2_get_ts_ms(const uint8_t *raw_message);
 bool tox_messagev2_get_sync_message_data(const uint8_t *raw_message, uint32_t raw_message_len,
@@ -15123,6 +15140,7 @@ typedef struct Messenger_Options {
 #define TOX_CAPABILITY_FTV2 ((uint64_t)1) << 4
 #define TOX_CAPABILITY_TOXAV_H265 ((uint64_t)1) << 5
 #define TOX_CAPABILITY_FTV2A ((uint64_t)1) << 6
+#define TOX_CAPABILITY_MSGV2_CORRECT ((uint64_t)1) << 7
 /* add new flags/bits here */
 /* if the TOX_CAPABILITY_NEXT_IMPLEMENTATION flag is set it means
  * we are using a different system for indicating capabilities now,
@@ -15132,7 +15150,7 @@ typedef struct Messenger_Options {
 #define TOX_CAPABILITY_NEXT_IMPLEMENTATION ((uint64_t)1) << 63
 /* hardcoded capabilities of this version/branch of toxcore */
 #ifdef TOX_CAPABILITIES_ACTIVE
-#define TOX_CAPABILITIES_CURRENT (uint64_t)(TOX_CAPABILITY_CAPABILITIES | TOX_CAPABILITY_MSGV2 | TOX_CAPABILITY_MSGV3 | TOX_CAPABILITY_TOXAV_H264 | TOX_CAPABILITY_TOXAV_H265 | TOX_CAPABILITY_FTV2 | TOX_CAPABILITY_FTV2A)
+#define TOX_CAPABILITIES_CURRENT (uint64_t)(TOX_CAPABILITY_CAPABILITIES | TOX_CAPABILITY_MSGV2 | TOX_CAPABILITY_MSGV3 | TOX_CAPABILITY_TOXAV_H264 | TOX_CAPABILITY_TOXAV_H265 | TOX_CAPABILITY_FTV2 | TOX_CAPABILITY_FTV2A | TOX_CAPABILITY_MSGV2_CORRECT)
 #else
 #define TOX_CAPABILITIES_CURRENT (uint64_t)(TOX_CAPABILITY_CAPABILITIES | TOX_CAPABILITY_TOXAV_H264 | TOX_CAPABILITY_TOXAV_H265)
 #endif
@@ -16599,6 +16617,17 @@ typedef void tox_util_friend_message_v2_cb(Tox *tox, uint32_t friend_number,
 void tox_utils_callback_friend_message_v2(Tox *tox, tox_util_friend_message_v2_cb *callback);
 
 
+// HINT: receive a message that corrects (edits) the text of an older messageV2
+//       use tox_messagev2_get_message_alter_id() to get the id of the older message.
+//       every client that is built with TOX_CAPABILITIES_ACTIVE must set this callback
+// params: message       raw messageV2 data incl. header
+//         length        length of raw messageV2 data incl. header
+typedef void tox_util_friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number,
+        const uint8_t *message, size_t length);
+
+void tox_utils_callback_friend_correct_message_v2(Tox *tox, tox_util_friend_correct_message_v2_cb *callback);
+
+
 // HINT: receive a sync message in new messageV2 format
 // params: message       raw messageV2 data incl. header
 //         length        length of raw messageV2 data incl. header
@@ -16648,6 +16677,20 @@ bool tox_util_friend_resend_message_v2(Tox *tox, uint32_t friend_number,
                                        const uint8_t *raw_message,
                                        const uint32_t raw_msg_len,
                                        TOX_ERR_FRIEND_SEND_MESSAGE *error);
+
+// true -> if this friend (or relay) can correct (edit) messageV2 texts
+bool tox_util_friend_can_correct_message_v2(Tox *tox, uint32_t friend_number);
+
+// send (or resend) a message that corrects an older message.
+// make it with tox_messagev2_correct_wrap(), and send the same raw message again until the receipt
+// for its own message id was received
+// params: friend_number friend to send message to
+//         raw_message   buffer of the raw message (incl. header)
+//         raw_msg_len   number of bytes length of raw message
+// return: bool          true  -> if message was sent OK
+//                       false -> also if the friend can not correct messages
+bool tox_util_friend_send_correct_message_v2(Tox *tox, uint32_t friend_number,
+        const uint8_t *raw_message, const uint32_t raw_msg_len);
 
 // send a sync message
 // params: friend_number friend to send message to
@@ -22723,20 +22766,10 @@ static int tcp_relay_node_callback(void *object, uint32_t number, const IP_Port 
 {
     if (!global_force_udp_only_mode) {
         Friend_Connections *fr_c = (Friend_Connections *)object;
-        const Friend_Conn *friend_con = get_conn(fr_c, number);
 
-        if (friend_con == nullptr) {
-            return -1;
-        }
-
-        if (friend_con->crypt_connection_id != -1) {
-            return friend_add_tcp_relay(fr_c, number, ip_port, public_key);
-        }
-
-        // Save the relay for the connection, which starts on the next iteration.
-        // The friend sends the relays again only 30 seconds later.
-        friend_add_tcp_relay(fr_c, number, ip_port, public_key);
-        return add_tcp_relay(fr_c->net_crypto, ip_port, public_key);
+        // Without a crypto connection, this only saves the relay. The connection
+        // starts on the next iteration and uses the saved relays.
+        return friend_add_tcp_relay(fr_c, number, ip_port, public_key);
     } else {
         return -1;
     }
@@ -27802,9 +27835,6 @@ static State_Load_Status load_conferences_helper(Group_Chats *g_c, const uint8_t
 
     while (length >= (uint32_t)(data - init_data) + SAVED_CONF_SIZE_CONSTANT) {
         const int groupnumber = create_group_chat(g_c);
-
-        // Helpful for testing
-        assert(groupnumber != -1);
 
         if (groupnumber == -1) {
             // If this fails there's a serious problem, don't bother with cleanup
@@ -36102,6 +36132,7 @@ static int create_new_group(GC_Session *c, const uint8_t *nick, size_t nick_leng
     chat->mono_time = m->mono_time;
     chat->last_ping_interval = tm;
     chat->friend_connection_id = -1;
+    chat->inviter = -1;
 
     if (!create_new_chat_ext_keypair(chat)) {
         LOGGER_ERROR(chat->log, "Failed to create extended keypair");
@@ -36242,6 +36273,7 @@ int gc_group_load(GC_Session *c, Bin_Unpack *bu)
     chat->rng = m->rng;
     chat->last_ping_interval = tm;
     chat->friend_connection_id = -1;
+    chat->inviter = -1;
 
     // Initialise these first, because we may need to log/dealloc things on cleanup.
     chat->moderation.log = m->log;
@@ -36678,6 +36710,42 @@ static bool copy_friend_ip_port_to_gconn(const Messenger *m, int friend_number, 
     return true;
 }
 
+non_null()
+static bool setup_invite_confirmed_connection(const GC_Session *c, GC_Chat *chat,
+        GC_Connection *gconn, int friend_number, const uint8_t *data, uint16_t length)
+{
+    Node_format tcp_relays[GCC_MAX_TCP_SHARED_RELAYS];
+    const int num_nodes = unpack_nodes(tcp_relays, GCC_MAX_TCP_SHARED_RELAYS,
+                                       nullptr, data + ENC_PUBLIC_KEY_SIZE + CHAT_ID_SIZE,
+                                       length - GC_JOIN_DATA_LENGTH, true);
+
+    bool has_ip_port = gcc_ip_port_is_set(gconn);
+    if (!has_ip_port) {
+        has_ip_port = copy_friend_ip_port_to_gconn(c->messenger, friend_number, gconn);
+    }
+    gconn->friend_number = friend_number;
+
+    uint32_t tcp_relays_added = 0;
+
+    if (num_nodes > 0) {
+        tcp_relays_added = add_gc_tcp_relays(chat, gconn, tcp_relays, num_nodes);
+    } else {
+        LOGGER_WARNING(chat->log, "Invite confirm packet did not contain any TCP relays");
+    }
+
+    if (tcp_relays_added == 0 && !has_ip_port) {
+        LOGGER_ERROR(chat->log, "Got invalid connection info from peer");
+        return false;
+    }
+
+    // If this doesn't work, we try again later.
+    add_gc_saved_peers(chat, gconn);
+
+    gconn->pending_handshake_type = HS_INVITE_REQUEST;
+
+    return true;
+}
+
 int handle_gc_invite_confirmed_packet(const GC_Session *c, int friend_number, const uint8_t *data, uint16_t length)
 {
     if (length < GC_JOIN_DATA_LENGTH) {
@@ -36702,42 +36770,38 @@ int handle_gc_invite_confirmed_packet(const GC_Session *c, int friend_number, co
 
     const int peer_number = get_peer_number_of_enc_pk(chat, invite_chat_pk, false);
 
+    if (peer_number == -1 && chat->inviter == friend_number) {
+        chat->inviter = -1;
+
+        // They timed out before they answered.
+        const int added = peer_add(chat, nullptr, invite_chat_pk);
+        GC_Connection *gconn = get_gc_connection(chat, added);
+
+        if (gconn == nullptr) {
+            return -3;
+        }
+
+        if (!setup_invite_confirmed_connection(c, chat, gconn, friend_number, data, length)) {
+            peer_delete(c, chat, added, nullptr);
+            return -5;
+        }
+
+        return 0;
+    }
+
+    if (chat->inviter == friend_number) {
+        chat->inviter = -1;
+    }
+
     GC_Connection *gconn = get_gc_connection(chat, peer_number);
 
     if (gconn == nullptr) {
         return -3;
     }
 
-    Node_format tcp_relays[GCC_MAX_TCP_SHARED_RELAYS];
-    const int num_nodes = unpack_nodes(tcp_relays, GCC_MAX_TCP_SHARED_RELAYS,
-                                       nullptr, data + ENC_PUBLIC_KEY_SIZE + CHAT_ID_SIZE,
-                                       length - GC_JOIN_DATA_LENGTH, true);
-
-    bool has_ip_port = gcc_ip_port_is_set(gconn);
-
-    if (!has_ip_port) {
-        has_ip_port = copy_friend_ip_port_to_gconn(c->messenger, friend_number, gconn);
-    }
-
-    gconn->friend_number = friend_number;
-
-    uint32_t tcp_relays_added = 0;
-
-    if (num_nodes > 0) {
-        tcp_relays_added = add_gc_tcp_relays(chat, gconn, tcp_relays, num_nodes);
-    } else {
-        LOGGER_WARNING(chat->log, "Invite confirm packet did not contain any TCP relays");
-    }
-
-    if (tcp_relays_added == 0 && !has_ip_port) {
-        LOGGER_ERROR(chat->log, "Got invalid connection info from peer");
+    if (!setup_invite_confirmed_connection(c, chat, gconn, friend_number, data, length)) {
         return -5;
     }
-
-    // If this doesn't work, we try again later.
-    add_gc_saved_peers(chat, gconn);
-
-    gconn->pending_handshake_type = HS_INVITE_REQUEST;
 
     return 0;
 }
@@ -36846,6 +36910,7 @@ static bool add_inviter(GC_Chat *chat, int32_t friend_number, const uint8_t *inv
 
     // Remember the friend so do_handshakes can get their IP address before they answer.
     gconn->friend_number = friend_number;
+    chat->inviter = friend_number;
     chat->join_type = HJ_PRIVATE;
 
     return true;
@@ -37024,7 +37089,7 @@ static void group_delete(GC_Session *c, GC_Chat *chat)
         c->chats_index = i;
 
         if (!realloc_groupchats(c, c->chats_index)) {
-            LOGGER_ERROR(chat->log, "Failed to reallocate groupchats array");
+            LOGGER_ERROR(c->messenger->log, "Failed to reallocate groupchats array");
         }
     }
 }
@@ -37062,7 +37127,7 @@ void kill_dht_groupchats(GC_Session *c)
         }
 
         if (kill_group(c, chat) != 0) {
-            LOGGER_WARNING(chat->log, "Failed to send group exit packet");
+            LOGGER_WARNING(c->messenger->log, "Failed to send group exit packet");
         }
     }
 
@@ -52832,7 +52897,7 @@ void kill_onion(Onion *onion)
 
 
 /** @brief defines for the array size and timeout for onion announce packets. */
-#define ANNOUNCE_ARRAY_SIZE 256
+#define ANNOUNCE_ARRAY_SIZE 1024
 #define ANNOUNCE_TIMEOUT 10
 
 /* How often we allow re-population when a friend has too few nodes */
@@ -58567,6 +58632,18 @@ static int rm_tcp_connection_from_conn(TCP_Connection_to *con_to, unsigned int t
     return -1;
 }
 
+non_null()
+static bool tcp_connection_to_is_full(const TCP_Connection_to *con_to)
+{
+    for (uint32_t i = 0; i < MAX_FRIEND_TCP_CONNECTIONS; ++i) {
+        if (con_to->connections[i].tcp_connection == 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 /**
  * @return number of online connections on success.
  * @retval -1 on failure.
@@ -59136,7 +59213,8 @@ int add_tcp_relay_connection(TCP_Connections *tcp_c, int connections_number, con
         return add_tcp_number_relay_connection(tcp_c, connections_number, tcp_connections_number);
     }
 
-    if (online_tcp_connection_from_conn(con_to) >= RECOMMENDED_FRIEND_TCP_CONNECTIONS) {
+    if (tcp_connection_to_is_full(con_to)
+            || online_tcp_connection_from_conn(con_to) >= RECOMMENDED_FRIEND_TCP_CONNECTIONS) {
         return -1;
     }
 
@@ -62246,6 +62324,10 @@ void tox_kill(Tox *tox)
 
 void tox_get_options(Tox *tox, struct Tox_Options *options)
 {
+    if (tox == nullptr || options == nullptr) {
+        return;
+    }
+
     tox_options_default(options);
     const Messenger_Options *m_options = &tox->m->options;
 
@@ -63500,6 +63582,11 @@ bool tox_file_send_chunk(Tox *tox, uint32_t friend_number, uint32_t file_number,
     // No chunk is this long: send_file_data, which checks the rest, takes 16 bits.
     if (length > UINT16_MAX) {
         SET_ERROR_PARAMETER(error, TOX_ERR_FILE_SEND_CHUNK_INVALID_LENGTH);
+        return false;
+    }
+
+    if (data == nullptr && length != 0) {
+        SET_ERROR_PARAMETER(error, TOX_ERR_FILE_SEND_CHUNK_NULL);
         return false;
     }
 
@@ -66708,8 +66795,7 @@ bool tox_messagev2_wrap(uint32_t text_length, uint32_t type,
 
     } else { // TOX_FILE_KIND_MESSAGEV2_ALTER
         if (alter_type == TOX_MESSAGEV2_ALTER_TYPE_CORRECT) {
-            // TODO(zoff): * write me *
-            // TODO(zoff): * write me *
+            // HINT: this needs the id of the message to correct, use tox_messagev2_correct_wrap()
         } else { // TOX_MESSAGEV2_ALTER_TYPE_DELETE
             // TODO(zoff): * write me *
             // TODO(zoff): * write me *
@@ -66717,6 +66803,44 @@ bool tox_messagev2_wrap(uint32_t text_length, uint32_t type,
     }
 
     return result_code;
+}
+
+bool tox_messagev2_correct_wrap(uint32_t text_length, const uint8_t *message_text,
+                                const uint8_t *alter_id, uint32_t ts_sec, uint16_t ts_ms,
+                                uint8_t *raw_message, uint8_t *msgid)
+{
+    if (message_text == nullptr || alter_id == nullptr || raw_message == nullptr || msgid == nullptr) {
+        return false;
+    }
+
+    if (text_length == 0 || text_length > TOX_MESSAGEV2_MAX_TEXT_LENGTH) {
+        return false;
+    }
+
+    const uint8_t alter_type = TOX_MESSAGEV2_ALTER_TYPE_CORRECT;
+    uint8_t *raw_message_cpy = raw_message;
+
+    /* Tox keys are 32 bytes, so we use this directly as new "message id" */
+    new_symmetric_key_implicit_random(msgid);
+
+    memcpy(raw_message_cpy, msgid, TOX_PUBLIC_KEY_SIZE);
+    raw_message_cpy += TOX_PUBLIC_KEY_SIZE;
+
+    memcpy(raw_message_cpy, &ts_sec, 4);
+    raw_message_cpy += 4;
+
+    memcpy(raw_message_cpy, &ts_ms, 2);
+    raw_message_cpy += 2;
+
+    memcpy(raw_message_cpy, &alter_type, 1);
+    raw_message_cpy += 1;
+
+    memcpy(raw_message_cpy, alter_id, TOX_PUBLIC_KEY_SIZE);
+    raw_message_cpy += TOX_PUBLIC_KEY_SIZE;
+
+    memcpy(raw_message_cpy, message_text, text_length);
+
+    return true;
 }
 
 /*
@@ -66737,7 +66861,7 @@ bool tox_messagev2_get_message_id(const uint8_t *raw_message, uint8_t *msg_id)
     return true;
 }
 
-bool tox_messagev2_get_message_alter_id(uint8_t *raw_message, uint8_t *alter_id)
+bool tox_messagev2_get_message_alter_id(const uint8_t *raw_message, uint8_t *alter_id)
 {
     if (raw_message == nullptr) {
         return false;
@@ -66780,7 +66904,7 @@ uint32_t tox_messagev2_get_sync_message_type(const uint8_t *raw_message)
 }
 
 
-uint8_t tox_messagev2_get_alter_type(uint8_t *raw_message)
+uint8_t tox_messagev2_get_alter_type(const uint8_t *raw_message)
 {
     if (raw_message == nullptr) {
         return false;
@@ -66873,9 +66997,17 @@ bool tox_messagev2_get_message_text(const uint8_t *raw_message, uint32_t raw_mes
             *text_length = 0;
             return false;
         } else { // TOX_MESSAGEV2_ALTER_TYPE_CORRECT
-            // TODO(zoff): * write me *
-            *text_length = 0;
-            return false;
+            const uint32_t header_size = tox_messagev2_size(0, TOX_FILE_KIND_MESSAGEV2_ALTER,
+                                         TOX_MESSAGEV2_ALTER_TYPE_CORRECT);
+
+            // HINT: we want at least 1 byte of real message text
+            if (raw_message_len < (header_size + 1)) {
+                *text_length = 0;
+                return false;
+            }
+
+            *text_length = raw_message_len - header_size;
+            memcpy(message_text, raw_message + header_size, *text_length);
         }
     } else { // TOX_FILE_KIND_MESSAGEV2_SEND
         // HINT: we want at least 1 byte of real message text
@@ -77736,6 +77868,13 @@ void tox_utils_callback_friend_message_v2(Tox *tox, tox_util_friend_message_v2_c
                                             size_t))callback;
 }
 
+static tox_util_friend_correct_message_v2_cb *tox_utils_friend_correct_message_v2 = NULL;
+
+void tox_utils_callback_friend_correct_message_v2(Tox *tox, tox_util_friend_correct_message_v2_cb *callback)
+{
+    tox_utils_friend_correct_message_v2 = callback;
+}
+
 void (*tox_utils_friend_sync_message_v2)(struct Tox *tox, uint32_t, const uint8_t *,
         size_t);
 
@@ -77899,6 +78038,8 @@ void tox_utils_file_recv_control_cb(Tox *tox, uint32_t friend_number, uint32_t f
                         ||
                         (((global_msgv2_outgoing_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_ANSWER)
                         ||
+                        (((global_msgv2_outgoing_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_ALTER)
+                        ||
                         (((global_msgv2_outgoing_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_SYNC)
                     ) {
                         // remove FT data from list
@@ -77918,6 +78059,8 @@ void tox_utils_file_recv_control_cb(Tox *tox, uint32_t friend_number, uint32_t f
                         (((global_msgv2_incoming_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_SEND)
                         ||
                         (((global_msgv2_incoming_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_ANSWER)
+                        ||
+                        (((global_msgv2_incoming_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_ALTER)
                         ||
                         (((global_msgv2_incoming_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_SYNC)
                     ) {
@@ -77967,6 +78110,8 @@ void tox_utils_file_chunk_request_cb(Tox *tox, uint32_t friend_number, uint32_t 
                     (((global_msgv2_outgoing_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_SEND)
                     ||
                     (((global_msgv2_outgoing_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_ANSWER)
+                    ||
+                    (((global_msgv2_outgoing_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_ALTER)
                     ||
                     (((global_msgv2_outgoing_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_SYNC)
                 ) {
@@ -78023,6 +78168,8 @@ void tox_utils_file_recv_cb(Tox *tox, uint32_t friend_number, uint32_t file_numb
         ||
         (kind == TOX_FILE_KIND_MESSAGEV2_ANSWER)
         ||
+        (kind == TOX_FILE_KIND_MESSAGEV2_ALTER)
+        ||
         (kind == TOX_FILE_KIND_MESSAGEV2_SYNC)
     ) {
         global_msgv2_incoming_ft_entry *data = (global_msgv2_incoming_ft_entry *)calloc(1, sizeof(global_msgv2_incoming_ft_entry));
@@ -78056,7 +78203,6 @@ void tox_utils_file_recv_cb(Tox *tox, uint32_t friend_number, uint32_t file_numb
         }
 
         return;
-    } else if (kind == TOX_FILE_KIND_MESSAGEV2_ALTER) {
     } else {
         // ------- do messageV2 stuff -------
 
@@ -78069,6 +78215,29 @@ void tox_utils_file_recv_cb(Tox *tox, uint32_t friend_number, uint32_t file_numb
         }
 
         // ------- call the real CB function -------
+    }
+}
+
+/* give a complete correction to the client, if it is a good one */
+static void tox_utils_correct_message_received(Tox *tox, uint32_t friend_number,
+        const uint8_t *raw_message, uint64_t raw_msg_len)
+{
+    const uint32_t min_size = tox_messagev2_size(1, TOX_FILE_KIND_MESSAGEV2_ALTER,
+                              TOX_MESSAGEV2_ALTER_TYPE_CORRECT);
+    const uint32_t max_size = tox_messagev2_size(TOX_MESSAGEV2_MAX_TEXT_LENGTH, TOX_FILE_KIND_MESSAGEV2_ALTER,
+                              TOX_MESSAGEV2_ALTER_TYPE_CORRECT);
+
+    if (raw_msg_len < min_size || raw_msg_len > max_size) {
+        return;
+    }
+
+    // HINT: deleting a message of a friend is not supported
+    if (tox_messagev2_get_alter_type(raw_message) != TOX_MESSAGEV2_ALTER_TYPE_CORRECT) {
+        return;
+    }
+
+    if (tox_utils_friend_correct_message_v2 != NULL) {
+        tox_utils_friend_correct_message_v2(tox, friend_number, raw_message, (size_t)raw_msg_len);
     }
 }
 
@@ -78116,6 +78285,24 @@ void tox_utils_file_recv_chunk_cb(Tox *tox, uint32_t friend_number, uint32_t fil
                             return;
                         }
                         memcpy((data_ + position), data, length);
+                    }
+
+                    free(friend_pubkey);
+                    return;
+                } else if (((global_msgv2_incoming_ft_entry *)(n->data))->kind == TOX_FILE_KIND_MESSAGEV2_ALTER) {
+                    global_msgv2_incoming_ft_entry *entry = (global_msgv2_incoming_ft_entry *)(n->data);
+
+                    if (length == 0) {
+                        // FT finished
+                        tox_utils_correct_message_received(tox, friend_number, entry->msg_data, entry->file_size);
+
+                        // remove FT data from list
+                        tox_utils_list_remove(&global_msgv2_incoming_ft_list,
+                                              friend_pubkey, file_number);
+                    } else if (position < TOX_MAX_FILETRANSFER_SIZE_MSGV2 &&
+                               length <= TOX_MAX_FILETRANSFER_SIZE_MSGV2 - position) {
+                        // copy chunk into buffer
+                        memcpy(entry->msg_data + position, data, length);
                     }
 
                     free(friend_pubkey);
@@ -78407,6 +78594,72 @@ bool tox_util_friend_resend_message_v2(Tox *tox, uint32_t friend_number,
     if (error) {
         *error = TOX_ERR_FRIEND_SEND_MESSAGE_OK;
     }
+
+    return true;
+}
+
+bool tox_util_friend_can_correct_message_v2(Tox *tox, uint32_t friend_number)
+{
+    const uint64_t capabilities = tox_friend_get_capabilities(tox, friend_number);
+    return (capabilities & (TOX_CAPABILITY_MSGV2_CORRECT)) != 0;
+}
+
+bool tox_util_friend_send_correct_message_v2(Tox *tox, uint32_t friend_number,
+        const uint8_t *raw_message, const uint32_t raw_msg_len)
+{
+    if (raw_message == NULL) {
+        return false;
+    }
+
+    const uint32_t min_size = tox_messagev2_size(1, TOX_FILE_KIND_MESSAGEV2_ALTER,
+                              TOX_MESSAGEV2_ALTER_TYPE_CORRECT);
+    const uint32_t max_size = tox_messagev2_size(TOX_MESSAGEV2_MAX_TEXT_LENGTH, TOX_FILE_KIND_MESSAGEV2_ALTER,
+                              TOX_MESSAGEV2_ALTER_TYPE_CORRECT);
+
+    if (raw_msg_len < min_size || raw_msg_len > max_size) {
+        return false;
+    }
+
+    // HINT: an older client would never send a receipt, and we would send it again forever
+    if (!tox_util_friend_can_correct_message_v2(tox, friend_number)) {
+        return false;
+    }
+
+    uint8_t friend_pubkey[TOX_PUBLIC_KEY_SIZE];
+
+    if (!tox_utils_friendnum_to_pubkey(tox, friend_pubkey, friend_number)) {
+        return false;
+    }
+
+    // get the memory first, so that nothing can fail anymore after the filetransfer was started
+    global_msgv2_outgoing_ft_entry *data = (global_msgv2_outgoing_ft_entry *)calloc(1, sizeof(global_msgv2_outgoing_ft_entry));
+
+    if (data == NULL) {
+        return false;
+    }
+
+    // HINT: the raw message starts with the message id
+    const char *filename = "messagev2.txt";
+    TOX_ERR_FILE_SEND error_send;
+    const uint32_t file_number = tox_file_send(tox, friend_number,
+                                 (uint32_t)TOX_FILE_KIND_MESSAGEV2_ALTER,
+                                 (uint64_t)raw_msg_len, raw_message,
+                                 (const uint8_t *)filename, strlen(filename),
+                                 &error_send);
+
+    if (file_number == UINT32_MAX || error_send != TOX_ERR_FILE_SEND_OK) {
+        free(data);
+        return false;
+    }
+
+    Messenger *m = *(Messenger **)tox;
+    data->friend_number = friend_number;
+    data->file_number = file_number;
+    data->kind = TOX_FILE_KIND_MESSAGEV2_ALTER;
+    data->file_size = raw_msg_len;
+    data->timestamp = current_time_monotonic(m->mono_time);
+    memcpy(data->msg_data, raw_message, raw_msg_len);
+    tox_utils_list_add(&global_msgv2_outgoing_ft_list, friend_pubkey, file_number, data);
 
     return true;
 }
