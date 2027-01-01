@@ -238,6 +238,137 @@ static bool test_edited_message(void)
     return true;
 }
 
+// a reaction (thumbs up) to an older message, with the id 0x55, 0x55, ...
+static uint8_t *make_raw_reaction(uint32_t *raw_len)
+{
+    const uint8_t emoji[4] = {0xf0, 0x9f, 0x91, 0x8d};
+    uint8_t alter_id[TOX_PUBLIC_KEY_SIZE];
+    uint8_t msgid[TOX_PUBLIC_KEY_SIZE];
+    memset(alter_id, 0x55, sizeof(alter_id));
+
+    *raw_len = tox_messagev2_size(1 + sizeof(emoji), TOX_FILE_KIND_MESSAGEV2_ALTER, TOX_MESSAGEV2_ALTER_TYPE_REACTION);
+    uint8_t *raw = calloc(1, *raw_len);
+
+    if ((raw != NULL) && (!tox_messagev2_reaction_wrap(TOX_MESSAGEV2_REACTION_ACTION_SET, emoji, sizeof(emoji), alter_id,
+                          1700000001, 1, raw, msgid)))
+    {
+        free(raw);
+        return NULL;
+    }
+
+    return raw;
+}
+
+static bool test_reaction(void)
+{
+    T_ASSERT_TRUE(start_with_master_and_friend(), "test environment");
+    uint32_t raw_len = 0;
+    uint8_t *raw = make_raw_reaction(&raw_len);
+    T_ASSERT_PTR_NOT_NULL(raw, "raw reaction");
+
+    friend_reaction_v2_cb(t_tox, 1, raw, raw_len);
+    T_ASSERT_INT_EQ(t_count_messages(), 1, "reaction is saved");
+
+    char pubkey[5000];
+    char datahex[5000];
+    int mtype = 0;
+    int wrapped_len = 0;
+    newest_message(pubkey, datahex, &mtype, &wrapped_len, sizeof(pubkey));
+    T_ASSERT_INT_EQ(mtype, TOX_FILE_KIND_MESSAGEV2_ALTER, "type is the same as for an edit");
+    T_ASSERT_STR_EQ(pubkey, PK_FRIEND_HEX, "sender is saved");
+
+    // HINT: every byte must arrive at the app of the master without a change
+    uint8_t saved[200];
+    T_ASSERT_INT_EQ((int)strlen(datahex), (int)raw_len * 2, "length of the saved bytes");
+    T_ASSERT_TRUE(hex_to_bin(datahex, strlen(datahex), saved, raw_len), "saved bytes");
+    T_ASSERT_INT_EQ(memcmp(saved, raw, raw_len), 0, "the bytes are not changed");
+
+    friend_reaction_v2_cb(t_tox, 1, raw, raw_len);
+    T_ASSERT_INT_EQ(t_count_messages(), 1, "the same reaction is not saved twice");
+
+    // HINT: these are ignored
+    friend_reaction_v2_cb(t_tox, 0, raw, raw_len);
+    friend_reaction_v2_cb(t_tox, 1, raw, TOX_PUBLIC_KEY_SIZE - 1);
+    friend_reaction_v2_cb(t_tox, 1, NULL, raw_len);
+    friend_reaction_v2_cb(t_tox, 1, raw, TOX_MAX_FILETRANSFER_SIZE_MSGV2 + 1);
+    friend_reaction_v2_cb(t_tox, 4711, raw, raw_len);
+    T_ASSERT_INT_EQ(t_count_messages(), 1, "reactions from the master, wrong sizes and unknown friends are ignored");
+
+    free(raw);
+    t_env_stop();
+    return true;
+}
+
+static bool check_is_saved_reaction(int mtype, const char *datahex, bool expected)
+{
+    Message *m = orma_new_Message(o->db);
+    m->mtype = mtype;
+    m->datahex = (datahex == NULL) ? NULL : csb(datahex);
+    const bool result = is_saved_reaction(m);
+    orma_free_Message(m);
+    return (result == expected);
+}
+
+static bool test_find_saved_reactions(void)
+{
+    T_ASSERT_TRUE(start_with_master_and_friend(), "test environment");
+    const int alter = TOX_FILE_KIND_MESSAGEV2_ALTER;
+
+    // HINT: 38 bytes (76 hex digits) come before the alter type
+    char datahex[200];
+    memset(datahex, 'A', sizeof(datahex));
+    datahex[sizeof(datahex) - 1] = 0;
+    memcpy(datahex + 76, "02", 2);
+    T_ASSERT_TRUE(check_is_saved_reaction(alter, datahex, true), "a reaction");
+    T_ASSERT_TRUE(check_is_saved_reaction(TOX_FILE_KIND_MESSAGEV2_SEND, datahex, false), "a normal message");
+    memcpy(datahex + 76, "01", 2);
+    T_ASSERT_TRUE(check_is_saved_reaction(alter, datahex, false), "an edit");
+    memcpy(datahex + 76, "XX", 2);
+    T_ASSERT_TRUE(check_is_saved_reaction(alter, datahex, false), "broken data");
+    memcpy(datahex + 76, "02", 2);
+    datahex[78] = 0;
+    T_ASSERT_TRUE(check_is_saved_reaction(alter, datahex, true), "it ends after the alter type");
+    datahex[77] = 0;
+    T_ASSERT_TRUE(check_is_saved_reaction(alter, datahex, false), "half of the alter type is missing");
+    T_ASSERT_TRUE(check_is_saved_reaction(alter, "", false), "no data");
+    T_ASSERT_TRUE(check_is_saved_reaction(alter, NULL, false), "NULL");
+
+    t_env_stop();
+    return true;
+}
+
+// HINT: tox is not connected in the tests, so the app of the master has no capabilities here, like a very old app
+static bool test_reaction_waits_for_new_app(void)
+{
+    T_ASSERT_TRUE(start_with_master_and_friend(), "test environment");
+    masterIsOnline = true;
+    uint32_t raw_len = 0;
+    uint8_t *raw = make_raw_reaction(&raw_len);
+    friend_reaction_v2_cb(t_tox, 1, raw, raw_len);
+    free(raw);
+
+    // HINT: the data for the master is broken on purpose. so there is a warning in the log when ToxProxy wants to send it
+    const char *warning = "saved message is not valid hex, it is not sent";
+    const char *break_data = "UPDATE Message SET wrappeddatahex = 'XXXX';";
+    run_sql("break the saved data", break_data);
+    send_sync_msgs(t_tox);
+    T_ASSERT_FALSE(t_log_contains(warning), "the reaction is not sent to an old app");
+    T_ASSERT_INT_EQ(t_count_messages(), 1, "the reaction stays saved");
+
+    uint8_t msgid[TOX_PUBLIC_KEY_SIZE];
+    raw = t_make_raw_message("hello master", &raw_len, msgid);
+    friend_message_v2_cb(t_tox, 1, raw, raw_len);
+    free(raw);
+
+    run_sql("break the saved data", break_data);
+    send_sync_msgs(t_tox);
+    T_ASSERT_TRUE(t_log_contains(warning), "a normal message does not have to wait");
+
+    masterIsOnline = false;
+    t_env_stop();
+    return true;
+}
+
 static bool test_receipt_of_friend_is_saved(void)
 {
     T_ASSERT_TRUE(start_with_master_and_friend(), "test environment");
@@ -432,6 +563,9 @@ int main(void)
     RUN_TEST(test_master_command_add_friend);
     RUN_TEST(test_master_command_delete_everything);
     RUN_TEST(test_edited_message);
+    RUN_TEST(test_reaction);
+    RUN_TEST(test_find_saved_reactions);
+    RUN_TEST(test_reaction_waits_for_new_app);
     RUN_TEST(test_receipt_of_friend_is_saved);
     RUN_TEST(test_receipt_of_master_deletes_message);
     RUN_TEST(test_old_message_format);

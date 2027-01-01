@@ -108,6 +108,7 @@ static bool test_log_capabilities(void)
     // HINT: the names in the log must fit to the bits that toxcore reports
     T_ASSERT_INT_EQ(t_log_contains("bit 1 MSGV2"), ((capabilities >> 1) & 1) == 1, "MSGV2");
     T_ASSERT_INT_EQ(t_log_contains("bit 7 MSGV2_CORRECT"), ((capabilities >> 7) & 1) == 1, "MSGV2_CORRECT");
+    T_ASSERT_INT_EQ(t_log_contains("bit 8 MSGV2_REACTION"), ((capabilities >> 8) & 1) == 1, "MSGV2_REACTION");
     T_ASSERT_FALSE(t_log_contains("unknown"), "every capability of this toxcore has a name");
 
     t_env_stop();
