@@ -2094,12 +2094,15 @@ void friend_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_m
 }
 
 /*
- * A friend of the master has edited (corrected) one of his older messages.
+ * A friend of the master has sent something that belongs to an older message.
  * It is saved like a normal message and later sent to the master.
+ *
+ * caller   name of the calling function, for the log
  */
-void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_message, size_t raw_message_len)
+static void save_edit_for_master(Tox *tox, uint32_t friend_number, const uint8_t *raw_message, size_t raw_message_len,
+                                 const char *caller)
 {
-    dbg(LOGLEVEL_DEBUG, "enter friend_correct_message_v2_cb");
+    dbg(LOGLEVEL_DEBUG, "enter %s", caller);
 
     // HINT: the raw message starts with the id of the edit
     if ((raw_message == NULL) || (raw_message_len < TOX_PUBLIC_KEY_SIZE)
@@ -2150,10 +2153,18 @@ void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_
         }
 
         // HINT: only for a new edit, not when the friend sends the same edit again
-        ping_push_service_if_master_offline("friend_correct_message_v2_cb");
+        ping_push_service_if_master_offline(caller);
     }
 
     tox_util_friend_send_msg_receipt_v2(tox, friend_number, msg_id, 0);
+}
+
+/*
+ * A friend of the master has edited (corrected) one of his older messages.
+ */
+void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_message, size_t raw_message_len)
+{
+    save_edit_for_master(tox, friend_number, raw_message, raw_message_len, "friend_correct_message_v2_cb");
 }
 
 // HINT: packets with this id belong to toxutil (CAP_PACKET_ID in toxutil.c), they are ignored here
