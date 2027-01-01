@@ -48,7 +48,8 @@ echo ""
 cd "$work_dir_" || exit 1
 # HINT: only ToxProxy.c is measured. toxcore, sqlite and csorma have their own tests
 echo "coverage of src/ToxProxy.c"
-gcovr --root . --filter 'src/ToxProxy\.c' --print-summary --txt /dev/null 2> "$log_" \
+# HINT: the report must go into a real file, gcovr 7.0 wants to delete /dev/null before it writes to it
+gcovr --root . --filter 'src/ToxProxy\.c' --print-summary --txt "$work_dir_"/coverage.txt 2> "$log_" \
     | grep -E "^(lines|functions|branches):"
 rc_=${PIPESTATUS[0]}
 if [ "$rc_" -ne 0 ]; then
