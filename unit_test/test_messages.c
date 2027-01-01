@@ -369,6 +369,28 @@ static bool test_reaction_waits_for_new_app(void)
     return true;
 }
 
+// HINT: see test_reaction_waits_for_new_app()
+static bool test_edit_waits_for_new_app(void)
+{
+    T_ASSERT_TRUE(start_with_master_and_friend(), "test environment");
+    masterIsOnline = true;
+    const uint8_t alter_id[TOX_PUBLIC_KEY_SIZE] = {0x55};
+    uint8_t msgid[TOX_PUBLIC_KEY_SIZE];
+    uint8_t raw[200];
+    const uint32_t raw_len = tox_messagev2_size(4, TOX_FILE_KIND_MESSAGEV2_ALTER, TOX_MESSAGEV2_ALTER_TYPE_CORRECT);
+    T_ASSERT_TRUE(tox_messagev2_correct_wrap(4, (const uint8_t *)"text", alter_id, 1700000001, 1, raw, msgid), "raw edit");
+    friend_correct_message_v2_cb(t_tox, 1, raw, raw_len);
+
+    run_sql("break the saved data", "UPDATE Message SET wrappeddatahex = 'XXXX';");
+    send_sync_msgs(t_tox);
+    T_ASSERT_FALSE(t_log_contains("saved message is not valid hex, it is not sent"), "the edit is not sent to an old app");
+    T_ASSERT_INT_EQ(t_count_messages(), 1, "the edit stays saved");
+
+    masterIsOnline = false;
+    t_env_stop();
+    return true;
+}
+
 static bool test_receipt_of_friend_is_saved(void)
 {
     T_ASSERT_TRUE(start_with_master_and_friend(), "test environment");
@@ -566,6 +588,7 @@ int main(void)
     RUN_TEST(test_reaction);
     RUN_TEST(test_find_saved_reactions);
     RUN_TEST(test_reaction_waits_for_new_app);
+    RUN_TEST(test_edit_waits_for_new_app);
     RUN_TEST(test_receipt_of_friend_is_saved);
     RUN_TEST(test_receipt_of_master_deletes_message);
     RUN_TEST(test_old_message_format);
