@@ -74,7 +74,7 @@ cd ./cfil_unit_test/
 Coverage shows how much of the code is really used when all tests are run. Lines that are never used can hide bugs.<br>
 It is measured for `ToxProxy.c`, but not for toxcore, csorma and SQLite, which have their own tests.
 <br>
-<img src="https://github.com/zoff99/ToxProxy/releases/download/nightly/coverage_01_screen.png" width="600">
+<img src="https://github.com/zoff99/ToxProxy/releases/download/nightly/coverage_01_screen.png" width="400">
 <br>
 CI makes this image from the real console output on each push to the main branch.
 The commit and the date and time (UTC) at the bottom show how old it is.<br>
