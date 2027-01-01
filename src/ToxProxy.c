@@ -2167,6 +2167,15 @@ void friend_correct_message_v2_cb(Tox *tox, uint32_t friend_number, const uint8_
     save_edit_for_master(tox, friend_number, raw_message, raw_message_len, "friend_correct_message_v2_cb");
 }
 
+/*
+ * A friend of the master has sent a reaction (an emoji) to a message, or has removed it.
+ * ToxProxy does not look at the emoji, the app of the master does that.
+ */
+void friend_reaction_v2_cb(Tox *tox, uint32_t friend_number, const uint8_t *raw_message, size_t raw_message_len)
+{
+    save_edit_for_master(tox, friend_number, raw_message, raw_message_len, "friend_reaction_v2_cb");
+}
+
 // HINT: packets with this id belong to toxutil (CAP_PACKET_ID in toxutil.c), they are ignored here
 #define TOXUTIL_CAPABILITIES_PACKET_ID 170
 
@@ -3345,6 +3354,7 @@ static void log_capabilities(void)
         "TOXAV_H265",
         "FTV2A",
         "MSGV2_CORRECT",
+        "MSGV2_REACTION",
     };
     const size_t num_names = sizeof(capability_names) / sizeof(capability_names[0]);
 
@@ -3510,6 +3520,7 @@ static void register_tox_callbacks(Tox *tox)
     tox_callback_file_recv_chunk(tox, tox_utils_file_recv_chunk_cb);
     tox_utils_callback_friend_message_v2(tox, friend_message_v2_cb);
     tox_utils_callback_friend_correct_message_v2(tox, friend_correct_message_v2_cb);
+    tox_utils_callback_friend_reaction_v2(tox, friend_reaction_v2_cb);
     tox_utils_callback_friend_read_receipt_message_v2(tox, friend_read_receipt_message_v2_cb);
     tox_utils_callback_friend_sync_message_v2(tox, friend_sync_message_v2_cb);
     tox_callback_conference_invite(tox, conference_invite_cb);
