@@ -2359,6 +2359,54 @@ static void send_sync_msg_to_master(Tox *tox, const csorma_s *wrapped_data_hex, 
     free(raw_message);
 }
 
+/*
+ * Is this saved message a reaction?
+ *
+ * HINT: edits and reactions are saved with the same mtype. only the alter type in the raw message
+ *       is different. it is 1 byte after the message id (32 bytes), seconds (4) and milliseconds (2)
+ */
+static bool is_saved_reaction(const Message *message)
+{
+    const size_t alter_type_pos = TOX_PUBLIC_KEY_SIZE + 4 + 2;
+    const size_t hex_pos = alter_type_pos * 2; // every byte is saved as 2 hex digits
+
+    if ((message->mtype != TOX_FILE_KIND_MESSAGEV2_ALTER) || (message->datahex == NULL)
+            || (message->datahex->l < (hex_pos + 2)))
+    {
+        return false;
+    }
+
+    uint8_t alter_type = 0;
+
+    if (!hex_to_bin((const char *)message->datahex->s + hex_pos, 2, &alter_type, 1))
+    {
+        return false;
+    }
+
+    return (alter_type == TOX_MESSAGEV2_ALTER_TYPE_REACTION);
+}
+
+/*
+ * Can the app of the master use this saved message?
+ *
+ * HINT: an older app would ignore edits, and some apps would show the emoji of a reaction as
+ *       the new text of the message. so they have to wait until the app is updated
+ */
+static bool master_can_use_message(Tox *tox, const Message *message)
+{
+    if (message->mtype != TOX_FILE_KIND_MESSAGEV2_ALTER)
+    {
+        return true;
+    }
+
+    if (is_saved_reaction(message))
+    {
+        return tox_util_friend_can_reaction_v2(tox, 0);
+    }
+
+    return tox_util_friend_can_correct_message_v2(tox, 0);
+}
+
 void send_sync_msgs_of_friend__messages(Tox *tox)
 {
     Message *p = orma_selectFromMessage(o->db);
@@ -2385,8 +2433,8 @@ void send_sync_msgs_of_friend__messages(Tox *tox)
             ping_push_service_if_master_offline("send_sync_msgs_of_friend__messages");
         }
 
-        // HINT: an older app of the master would ignore edits. keep them until the app is updated
-        if (((*pd)->mtype == TOX_FILE_KIND_MESSAGEV2_ALTER) && (!tox_util_friend_can_correct_message_v2(tox, 0)))
+        // HINT: it stays saved until the app is updated
+        if (!master_can_use_message(tox, *pd))
         {
             pd++;
             continue;
